@@ -1,16 +1,16 @@
 /**
- * Host side of the canvas plugin.
+ * Host side of the editor plugin.
  *
- * The canvas owns the document as a whole string; this side only stores and
+ * The editor owns the document as a whole string; this side only stores and
  * serves it.
  *
  * GET  /dsh-html-studio/article  returns the current article HTML verbatim, plus the
- *                           list of editable anchors the canvas can act on.
+ *                           list of editable anchors the editor can act on.
  * POST /dsh-html-studio/article  writes the whole document back:
  *                           `{ html: "<full html>" }`.
  *
  * Working on the whole document (rather than per-run edits) is what makes undo
- * and redo trivial and exact on the canvas: the history is a list of whole
+ * and redo trivial and exact on the editor: the history is a list of whole
  * documents, and a restore is a single write.
  */
 
@@ -218,7 +218,7 @@ const BLANK_ARTICLE =
   + '</section></section>'
 
 export function apply(ctx, config = {}) {
-  // The file list the canvas shows before opening anything.
+  // The file list the editor shows before opening anything.
   const disposeList = ctx.webServer.register({
     path: `${ROUTE}-files`,
     kind: 'exact',
@@ -429,7 +429,7 @@ export function apply(ctx, config = {}) {
             return
           }
           // Guard against a truncated document: an accidental save of an empty
-          // or partial canvas once cut the file in half. A write that loses more
+          // or partial editor once cut the file in half. A write that loses more
           // than half the existing bytes is refused unless the caller insists.
           const existing = await readFile(target, 'utf8').catch(() => '')
           const shrinkingALot =
@@ -461,7 +461,7 @@ export function apply(ctx, config = {}) {
       }
 
       try {
-        // `?file=` selects another article in the same folder, so the canvas can
+        // `?file=` selects another article in the same folder, so the editor can
         // switch documents without a second route.
         const url = new URL(req.url ?? '/', 'http://localhost')
         const wanted = url.searchParams.get('file')

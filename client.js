@@ -1,5 +1,5 @@
 /**
- * Browser side of the canvas plugin.
+ * Browser side of the editor plugin.
  *
  * A visual editor for the article: click any element to select it, edit its
  * style or text in a right-hand panel, and undo/redo with Ctrl+Z / Ctrl+Y.
@@ -8,9 +8,9 @@
  * - The editor state is one document string plus a history of whole documents.
  *   Undo and redo are therefore exact: a restore is a string swap, not a
  *   reverse-diff that could drift from the file.
- * - Editing happens on a *live* DOM the canvas owns; nothing is written to disk
+ * - Editing happens on a *live* DOM the editor owns; nothing is written to disk
  *   until 保存.
- * - Keyboard shortcuts only fire while focus is inside the canvas, so they
+ * - Keyboard shortcuts only fire while focus is inside the editor, so they
  *   never steal Ctrl+Z from the chat composer.
  */
 
@@ -32,7 +32,7 @@ const ACTION_ROUTE = '/dsh-html-studio/article-action'
 
 
 
-/** Elements the canvas treats as selectable: text runs and structural blocks. */
+/** Elements the editor treats as selectable: text runs and structural blocks. */
 // Every block that can be selected or edited. All six heading levels are listed:
 // a document may use any of them, and a level missing here simply cannot be
 // clicked or styled at all.
@@ -391,7 +391,7 @@ window.__ModuleLoader__.load({
     /**
      * Selection registry.
      *
-     * Element ids live in these two maps, never in the DOM: the canvas re-reads
+     * Element ids live in these two maps, never in the DOM: the editor re-reads
      * the whole document from root.innerHTML on every commit, so any marker
      * written as an attribute would be captured into the article and exported.
      * byElement answers "what is this node's id" in O(1); byId answers the
@@ -439,7 +439,7 @@ window.__ModuleLoader__.load({
      *
      * A soft blue wash with a breathing animation: a static block colour was hard
      * to pick out in a wall of text, and a blinking cursor-like flash was
-     * distracting. Uses the same keyframes name as the canvas selection so both
+     * distracting. Uses the same keyframes name as the editor selection so both
      * breathe in step.
      */
     const CODE_HIT_STYLE = {
@@ -520,7 +520,7 @@ window.__ModuleLoader__.load({
     /**
      * Finds the source range of an element.
      *
-     * The canvas holds a parsed DOM while the panel shows the serialised
+     * The editor holds a parsed DOM while the panel shows the serialised
      * string, so the two are not index-aligned. This counts the element's
      * ordinal among same-named elements in the tree, then takes the same
      * ordinal occurrence of that tag in the text. Auto-wrapping spans are
@@ -657,7 +657,7 @@ window.__ModuleLoader__.load({
     /**
      * Catches render errors and shows them instead of a blank pane.
      *
-     * Without this, any exception thrown while rendering the canvas unmounts the
+     * Without this, any exception thrown while rendering the editor unmounts the
      * whole editor and leaves an empty panel with no clue why. Seeing the message
      * and component stack on screen is the difference between fixing a bug in one
      * pass and guessing at it across many restarts.
@@ -778,7 +778,7 @@ window.__ModuleLoader__.load({
       const [future, setFuture] = React.useState([])
       const [savedDoc, setSavedDoc] = React.useState('')
 
-      // Which article the canvas is editing; empty means the file list is shown.
+      // Which article the editor is editing; empty means the file list is shown.
       const [openedFile, setOpenedFile] = React.useState('')
       const [files, setFiles] = React.useState([])
       const [filesError, setFilesError] = React.useState('')
@@ -793,7 +793,7 @@ window.__ModuleLoader__.load({
       // Mirrors `selectedPath` for the render effect, which must know the
       // current selection without re-running on every selection change.
       const selectedPathRef = React.useRef('')
-      // Mirror of `moveMode` for the long-lived canvas event handlers.
+      // Mirror of `moveMode` for the long-lived editor event handlers.
       const moveModeRef = React.useRef(false)
       // Latest drop target during a drag, read on release.
       const dropRef = React.useRef(null)
@@ -827,7 +827,7 @@ window.__ModuleLoader__.load({
       // Drag state: `{ active, drop }` while dragging an element, where `drop`
       // holds the computed insertion point `{ parentId, beforeId, top, left, width }`.
       const [drag, setDrag] = React.useState(null)
-      // Move mode: entered from the right-click menu. While on, the canvas
+      // Move mode: entered from the right-click menu. While on, the editor
       // ignores selection and only answers drags; leaving it is explicit, via
       // 保存位置 or Escape. This keeps "move" a deliberate act rather than
       // something a stray drag on a handle can start.
@@ -837,17 +837,17 @@ window.__ModuleLoader__.load({
       // `{ title, value, onSubmit }` or null.
       const [promptState, setPromptState] = React.useState(null)
 
-      // Keep the ref in step with the state; the canvas event handlers read it
+      // Keep the ref in step with the state; the editor event handlers read it
       // so they do not depend on the selection changing.
       React.useEffect(() => {
         moveModeRef.current = moveMode
       }, [moveMode])
       // What the last click actually hit; shown in the toolbar for diagnosis.
       const [hitInfo, setHitInfo] = React.useState('')
-      // The canvas column shows either the document or its copyable source;
+      // The editor column shows either the document or its copyable source;
       // a tab row under the toolbar switches between them.
       const [viewTab, setViewTab] = React.useState('preview')
-      // Share of the pane given to the code panel; the canvas takes the rest.
+      // Share of the pane given to the code panel; the editor takes the rest.
       // `lastCodeShare` remembers the expanded size so the toggle can restore it
       // instead of always snapping back to the default.
       // Dragging the divider writes this, so the split survives a re-render.
@@ -870,7 +870,7 @@ window.__ModuleLoader__.load({
       const stageRef = React.useRef(null)
       const wrapRef = React.useRef(null)
 
-      // True when the canvas DOM holds style edits not yet written into `doc`.
+      // True when the editor DOM holds style edits not yet written into `doc`.
       const [styleDirty, setStyleDirty] = React.useState(false)
       // The file counts as changed if either `doc` moved or styles were edited.
       const dirty = doc !== savedDoc || styleDirty
@@ -879,7 +879,7 @@ window.__ModuleLoader__.load({
 
       /** Pushes the current document onto the undo stack before a change. */
       /**
-       * Produces the document HTML with no canvas-only decoration.
+       * Produces the document HTML with no editor-only decoration.
        *
        * The selection highlight is a class on a real element, so it would be
        * captured by innerHTML and exported. Every path that reads the document
@@ -887,12 +887,12 @@ window.__ModuleLoader__.load({
        */
       const snapshot = React.useCallback(() => {
         const root = surfaceRef.current
-        // The canvas and the code view are mutually exclusive, so on the code
+        // The editor and the code view are mutually exclusive, so on the code
         // tab this ref is null by design. The document string is then the only
         // authoritative copy — reading an empty DOM here is what truncated the
         // file once, so the fallback is deliberate and must stay.
         if (!root || !root.isConnected) return doc
-        // Strip every canvas-only decoration before reading the document, then
+        // Strip every editor-only decoration before reading the document, then
         // put it back so the user keeps seeing the same view.
         const restore = []
         for (const className of ['dsh-html-studio-active', 'dsh-html-studio-imgwrap']) {
@@ -915,7 +915,7 @@ window.__ModuleLoader__.load({
 
         let html = root.innerHTML
 
-        // Re-wrap so the canvas is unchanged for the next click.
+        // Re-wrap so the editor is unchanged for the next click.
         unwrappedParents.forEach((parent) => wrapBareRuns(parent))
 
         for (const [node, className] of restore) node.classList.add(className)
@@ -961,8 +961,8 @@ window.__ModuleLoader__.load({
         if (!dirty) return
         setSaving(true)
         try {
-          // On the canvas tab read the live DOM (so an uncommitted drag reaches
-          // disk); on the code tab the canvas is unmounted and `doc` is the only
+          // On the editor tab read the live DOM (so an uncommitted drag reaches
+          // disk); on the code tab the editor is unmounted and `doc` is the only
           // copy — snapshot() handles both, but guard on a sane result too.
           const html = viewTab === 'preview' ? snapshot() : doc
           if (!html || html.length < 20) {
@@ -979,7 +979,7 @@ window.__ModuleLoader__.load({
             setStatus(`保存失败：${result?.code ?? response.status} ${result?.message ?? ''}`)
             return
           }
-          // The canvas was saved from the live DOM, so `doc` must catch up in
+          // The editor was saved from the live DOM, so `doc` must catch up in
           // the same step, or the deferred style edits would be lost by the
           // next document-driven rebuild.
           setDoc(html)
@@ -1021,7 +1021,7 @@ window.__ModuleLoader__.load({
         }
       }, [])
 
-      /** Reads one article and switches the canvas to it. */
+      /** Reads one article and switches the editor to it. */
       const openFile = React.useCallback(async (name, force = false) => {
         if (!name) return
         if (!force && doc && doc !== savedDoc && name !== openedFile) {
@@ -1056,9 +1056,9 @@ window.__ModuleLoader__.load({
       /**
        * Re-reads the open file from disk.
        *
-       * The canvas holds a copy of the document taken at open time, so edits
+       * The editor holds a copy of the document taken at open time, so edits
        * made outside the plugin (by an assistant, by hand) are invisible until
-       * the file is reopened. This does that without leaving the canvas.
+       * the file is reopened. This does that without leaving the editor.
        *
        * Unsaved edits are never discarded silently: the user is asked first,
        * because reloading throws away the in-memory history too.
@@ -1132,7 +1132,7 @@ window.__ModuleLoader__.load({
         // whole document is re-created here, so any marker from a previous
         // pass would be gone by now.
         // Register every selectable node in the in-memory maps. Nothing is
-        // written to the DOM, so root.innerHTML stays free of canvas ids.
+        // written to the DOM, so root.innerHTML stays free of editor ids.
         // Re-register every selectable node, then restore the selection by index
         // so the panel keeps editing the same element after the rebuild.
         // Wrap bare text runs so each part of a heading is separately clickable.
@@ -1169,9 +1169,9 @@ window.__ModuleLoader__.load({
           el.classList.add('dsh-html-studio-imgwrap')
         })
         if (wrapRef.current) wrapRef.current.scrollTop = scroll
-        // The canvas div is unmounted on the code tab, so returning to it creates
+        // The editor div is unmounted on the code tab, so returning to it creates
         // a fresh, empty node. Re-running on viewTab change refills it; without
-        // this the canvas comes back blank.
+        // this the editor comes back blank.
       }, [doc, phase, viewTab])
 
       // Bring the selected element into view.
@@ -1247,7 +1247,7 @@ window.__ModuleLoader__.load({
           })
         }
         measure()
-        // Re-measure when the pane resizes or the canvas scrolls.
+        // Re-measure when the pane resizes or the editor scrolls.
         const wrap = wrapRef.current
         const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : undefined
         const root = surfaceRef.current
@@ -1306,7 +1306,7 @@ window.__ModuleLoader__.load({
       }, [refreshSelection])
 
       // The selection ring is a page-level rule keyed on an attribute, so it
-      // lives outside the canvas DOM: root.innerHTML can never capture it and
+      // lives outside the editor DOM: root.innerHTML can never capture it and
       // exporting the article never carries it.
       React.useEffect(() => {
         const styleEl = document.createElement('style')
@@ -1352,13 +1352,13 @@ window.__ModuleLoader__.load({
         }
       }, [])
 
-      // Selection: click any element inside the canvas.
+      // Selection: click any element inside the editor.
       React.useEffect(() => {
         const root = surfaceRef.current
         if (!root || phase !== 'ready') return undefined
 
         const onClick = (event) => {
-          // Move mode owns the canvas: a click must not retarget the selection
+          // Move mode owns the editor: a click must not retarget the selection
           // while the user is placing an element.
           if (moveModeRef.current) {
             event.preventDefault()
@@ -1525,7 +1525,7 @@ window.__ModuleLoader__.load({
       )
 
       /**
-       * Finds the element with the given canvas id inside a detached clone.
+       * Finds the element with the given editor id inside a detached clone.
        *
        * Ids live in a WeakMap keyed by live nodes, so a clone has none. The
        * element is located by its ordinal among selectables, which is stable
@@ -1747,7 +1747,7 @@ window.__ModuleLoader__.load({
         const el = elementOf(selectedPath)
         if (!el || !root.contains(el)) return
 
-        // Refuse to remove the canvas root itself.
+        // Refuse to remove the editor root itself.
         if (el === root) return
 
         const wrapper = root.cloneNode(true)
@@ -1849,7 +1849,7 @@ window.__ModuleLoader__.load({
         return () => window.removeEventListener('keydown', onKey)
       }, [menu])
 
-      // Keyboard: undo/redo/modify only while the canvas has focus.
+      // Keyboard: undo/redo/modify only while the editor has focus.
       React.useEffect(() => {
         const onKey = (event) => {
           const wrap = wrapRef.current
@@ -1883,7 +1883,7 @@ window.__ModuleLoader__.load({
             const direction = arrows[event.key]
             if (direction) {
               event.preventDefault()
-              // Navigation is off in move mode: the canvas answers drags only.
+              // Navigation is off in move mode: the editor answers drags only.
               if (!moveModeRef.current) navigateSelection(direction)
               return
             }
@@ -1902,7 +1902,7 @@ window.__ModuleLoader__.load({
             event.preventDefault()
             void save()
           } else if (key === 'delete' || key === 'backspace') {
-            // Only when the focus is on the canvas surface, never inside a text
+            // Only when the focus is on the editor surface, never inside a text
             // field: Backspace there must delete characters, not elements.
             const tag = (document.activeElement?.tagName ?? '').toLowerCase()
             const typing = tag === 'input' || tag === 'textarea' || document.activeElement?.isContentEditable
@@ -1970,7 +1970,7 @@ window.__ModuleLoader__.load({
           if (record) {
             setSelectedStyle(next)
             // Only the history is recorded here; `doc` is refreshed on the next
-            // structural change. Writing `doc` now would rebuild the canvas —
+            // structural change. Writing `doc` now would rebuild the editor —
             // and with it the menu the control lives in, which made every
             // property change blink.
             setHistory((prev) => [...prev.slice(-99), snapshot()])
@@ -2738,7 +2738,7 @@ window.__ModuleLoader__.load({
                     title: tip,
                     onClick: () => {
                     // Paint the selection immediately: commit() rebuilds the
-                    // canvas and the restoration pass reads computed styles, so
+                    // editor and the restoration pass reads computed styles, so
                     // without this the highlight blinks off before settling.
                     setSelectedStyle((prev) => {
                       const next = { ...prev }
@@ -2944,7 +2944,7 @@ window.__ModuleLoader__.load({
       }
 
       /**
-       * The chain of ancestors from the canvas root down to the selection.
+       * The chain of ancestors from the editor root down to the selection.
        *
        * The article nests section > table > td > span several levels deep, and
        * a click gives no clue which of those was hit. This builds one short
@@ -2985,7 +2985,7 @@ window.__ModuleLoader__.load({
       /** A short, plain-language role for a tag, shown beside the tag name.
        *
        * Several elements exist only to make the layout work — table cells,
-       * wrappers, the canvas root — and selecting one can look like a mistake
+       * wrappers, the editor root — and selecting one can look like a mistake
        * unless the panel says what it is.
        */
       const roleHint = (tag) => {
@@ -3695,7 +3695,7 @@ window.__ModuleLoader__.load({
                   min: '10',
                   max: '100',
                   step: '1',
-                  // Uncontrolled on purpose: the canvas re-renders whenever `doc`
+                  // Uncontrolled on purpose: the editor re-renders whenever `doc`
                   // changes, which would recreate this menu and snap a controlled
                   // thumb back to the old value mid-drag. `defaultValue` seeds it
                   // once per mount; the element then owns its own position.
@@ -3764,7 +3764,7 @@ window.__ModuleLoader__.load({
       }
 
 
-      // The file list: what the canvas shows before any article is opened.
+      // The file list: what the editor shows before any article is opened.
       // A small content dialog: masked, centred, Enter confirms, Escape cancels.
       // Drawn by the plugin because `window.prompt` does nothing in this host.
       const promptDialog = promptState
@@ -4175,7 +4175,7 @@ window.__ModuleLoader__.load({
                 ),
               ),
           // The list page needs its own status line: it returns before the
-          // canvas one is defined, so file-action feedback had nowhere to show.
+          // editor one is defined, so file-action feedback had nowhere to show.
           hitInfo
             ? h(
                 'div',
@@ -4207,7 +4207,7 @@ window.__ModuleLoader__.load({
       }
 
       // The right-click menu is positioned relative to the viewport and drawn
-      // above everything in the canvas.
+      // above everything in the editor.
       // The right-click menu carries the whole property editor, so an element can
       // be inspected and changed without leaving the spot being clicked.
       const menuPanel = menu
@@ -4250,7 +4250,7 @@ window.__ModuleLoader__.load({
                   padding: '6px',
                   borderRadius: '8px',
                   // Dark to match the article's palette and to sit clearly above
-                  // the pale canvas as an overlay rather than part of the page.
+                  // the pale editor as an overlay rather than part of the page.
                   background: '#22262d',
                   border: '1px solid #3a4049',
                   boxShadow: '0 8px 28px rgba(0,0,0,0.45)',
@@ -4372,10 +4372,10 @@ window.__ModuleLoader__.load({
       // While the menu is open it is the only thing that responds.
       //
       // The overlay is a full-viewport transparent layer: every press lands on
-      // it instead of the canvas underneath, so a click meant to dismiss the
+      // it instead of the editor underneath, so a click meant to dismiss the
       // menu can never also select or edit something behind it. Intercepting
       // after the fact (closing on mousedown) was not enough — the same click
-      // still reached the canvas.
+      // still reached the editor.
       const contextMenu = menu
         ? h(
             'div',
@@ -4405,7 +4405,7 @@ window.__ModuleLoader__.load({
         : null
 
 
-      // A tab row under the toolbar switches the main area between the canvas
+      // A tab row under the toolbar switches the main area between the editor
       // and the copyable source, so both share the full width.
       const tabRow = h(
         'div',
@@ -4451,9 +4451,9 @@ window.__ModuleLoader__.load({
       )
 
       // Both views stay mounted; only their `display` flips. Conditional
-      // rendering unmounted the canvas, and a state update racing the click then
+      // rendering unmounted the editor, and a state update racing the click then
       // left the previous view on screen. Keeping both mounted removes that
-      // failure mode, and the canvas keeps its DOM so edits are never lost.
+      // failure mode, and the editor keeps its DOM so edits are never lost.
 
 
       /**
@@ -4756,7 +4756,7 @@ window.__ModuleLoader__.load({
         {
           ref: wrapRef,
           // Focusable so the arrow keys can reorder the selection: keyboard
-          // handlers only fire while something inside the canvas holds focus.
+          // handlers only fire while something inside the editor holds focus.
           tabIndex: -1,
           style: {
             // Absolutely placed from the top; the divider's 20px is taken out
@@ -4810,7 +4810,7 @@ window.__ModuleLoader__.load({
               }
               // Moving up grows the code panel. The range runs the full span:
               // 0% collapses the panel to just this bar, 100% lets it cover the
-              // canvas entirely.
+              // editor entirely.
               const delta = ((startY - ev.clientY) / total) * 100
               const next = Math.min(100, Math.max(0, startShare + delta))
               setCodeShare(next)
@@ -4860,7 +4860,7 @@ window.__ModuleLoader__.load({
             background: '#2a2f37',
             color: '#d2d7de',
             // Blue rules top and bottom mark the seam clearly against both the
-            // pale canvas above and the dark code pane below.
+            // pale editor above and the dark code pane below.
             borderTop: '2px solid #247bbf',
             borderBottom: '2px solid #247bbf',
             boxSizing: 'border-box',
@@ -4981,7 +4981,7 @@ window.__ModuleLoader__.load({
 
     return {
       name: 'dsh-html-studio',
-      inject: ['slots', 'sidebarRightTabs', 'sidebarRight', 'locale'],
+      inject: ['slots', 'sidebarRightTabs', 'sidebarRight'],
       apply,
     }
   },
