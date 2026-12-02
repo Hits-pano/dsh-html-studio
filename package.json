@@ -1,0 +1,58 @@
+{
+  "name": "@local/dsh-html-studio",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "可视化排版 HTML 富文本，一键复制到微信等平台",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "docs",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-slots",
+        "@deepseek-ai/dsh-client-ui-sidebar-right"
+      ]
+    }
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "html",
+    "html-editor",
+    "visual-editor",
+    "wechat",
+    "richtext",
+    "article",
+    "typesetting"
+  ],
+  "license": "MIT",
+  "homepage": "https://github.com/Hits-pano/dsh-html-studio#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Hits-pano/dsh-html-studio.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Hits-pano/dsh-html-studio/issues"
+  },
+  "author": "Hits_pano"
+}

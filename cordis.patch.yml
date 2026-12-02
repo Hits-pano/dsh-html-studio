@@ -1,0 +1,4 @@
+- insert:
+    - id: dsh-html-studio
+      name: '@local/dsh-html-studio'
+      config: {}
