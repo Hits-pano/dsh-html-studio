@@ -1,4 +1,4 @@
-# HTML Studio 详细说明
+# 公众号排版 详细说明
 
 一个在 DSH 右侧栏里可视化编辑 HTML 文章的工具。
 
@@ -6,7 +6,7 @@
 
 传统富文本编辑器用「预设模板 + 按钮」的方式排版，改一个边距要在嵌套结构里翻半天，改完还不知道改的是哪一层。
 
-HTML Studio 直接操作 HTML：
+公众号排版 直接操作 HTML：
 
 - **点画布里的元素** → 右侧显示它的全部样式
 - **改哪个属性，就是改哪个属性** → 没有中间层
@@ -62,9 +62,9 @@ HTML Studio 直接操作 HTML：
 
 | 装饰 | 作用 | 保存时 |
 |---|---|---|
-| `.dsh-html-studio-active` | 选中框 | 删除类名 |
-| `.dsh-html-studio-imgwrap` | 图片点击包裹 | 删除类名 |
-| `span[data-html-studio-bare]` | 裸文字点击包裹 | 拆解还原 |
+| `.dsh-wechat-typeset-active` | 选中框 | 删除类名 |
+| `.dsh-wechat-typeset-imgwrap` | 图片点击包裹 | 删除类名 |
+| `span[data-wechat-typeset-bare]` | 裸文字点击包裹 | 拆解还原 |
 
 这样导出的 HTML 和用户手写的完全一样。
 
@@ -87,7 +87,7 @@ const byId = new Map()            // id → DOM 节点
 
 这里的「七个习惯」是裸文字节点，没有元素包裹，点击只能选中 `h1` 本身。
 
-画布会给它包一层 `<span data-html-studio-bare>`，让文字可点。但：
+画布会给它包一层 `<span data-wechat-typeset-bare>`，让文字可点。但：
 
 - **只在容器里混有多种内容时才包** —— 纯文字的段落不包，因为整段就是一个可编辑单元
 - **保存时拆掉**，文件里永远不会出现这个 span
@@ -109,17 +109,123 @@ const byId = new Map()            // id → DOM 节点
 
 **这三处如果漏掉任何一处，按一次回车后段落就会被误判成「容器」，文字框消失。**
 
-## 微信兼容性
+## 微信推文写法
 
-微信编辑器会做一些「清理」，以下是踩过的坑：
+> 这一节是**微信公众号**专用的。如果你排的是小红书、头条或其他平台，规则不同，先确认目标平台的渲染行为再照做。
+
+微信（以及把它当排版工具的第三方编辑器）对 HTML 有一套自己的规矩。这些规矩不会报错，只是**在你本机看着正常、到手机上变形**。下面每一条都是实际踩出来的。
+
+### 手机上的渲染由谁决定
+
+同一份 HTML 在四个地方显示不一样，这是正常的：
+
+| 位置 | 用谁的样式 | 可信度 |
+|---|---|---|
+| 编辑器画布（本插件） | 只加载文档自己的内联样式 | 看结构够用，不代表手机 |
+| 第三方编辑器的编辑区 | 编辑器自己的样式 | 不可信 |
+| 第三方编辑器的预览分享页 | 编辑器预览 CSS | 接近，但仍是桌面字体 |
+| **读者手机（微信）** | **微信内核 + 手机系统字体** | **最终答案** |
+
+差别主要来自字体：同一个 `14px`，Windows 的微软雅黑和安卓的 MiSans 占的宽度不同，换行位置就跟着变。**本机量出来的宽度永远不等于手机上的宽度。**
+
+### 会静默改变样式的几条规则
+
+第三方编辑器的预览页在 `<style>` 里加载了这几条，会覆盖你的内联样式：
+
+```css
+* { max-width: 100% !important; padding: 0 !important; margin: 0 !important;
+    box-sizing: border-box !important; }
+td, th { padding: 5px 10px; word-break: break-all; }
+table { width: 100% !important; }
+```
+
+后果：
+
+| 规则 | 后果 | 绕法 |
+|---|---|---|
+| `td` 强制 `padding: 5px 10px` | 单元格内容区比声明宽度小 20px；方块变竖长方形、文字不贴边 | 不靠 `td` 撑尺寸，见下 |
+| `padding: 0 !important` | 你自己写的 `padding` 被清掉 | 同上 |
+| `max-width: 100% !important` | 固定宽度的元素被压扁 | 尺寸交给内层元素 |
+| `word-break: break-all` | 英文数字从中间断开（`HABIT 01/0` / `7`） | 元素上显式写 `white-space: nowrap; word-break: normal` |
+
+**`!important` 也没用** —— 编辑器会把你的 `!important` 一并删掉，再换成它自己的。
+
+### 核心原则：让元素自己撑尺寸
+
+微信环境下**不要依赖表格单元格、字体宽度、行内文字的自然排布**。这几样都会在手机上和本机算出不同结果。可靠的做法是让每个需要精确尺寸的东西自己撑住：
+
+```html
+<!-- ✗ 靠 td 撑：td 一加 padding 就变形 -->
+<td style="width:52px;height:52px;line-height:52px;background:#ffb340">01</td>
+
+<!-- ✓ 内层元素自己撑：td 怎么加 padding 都不影响它 -->
+<td style="vertical-align:top;border:0">
+  <span style="display:inline-block;width:52px;height:52px;line-height:52px;
+               background:#ffb340;text-align:center;">01</span>
+</td>
+```
+
+### 对齐：抵消单元格的一侧 padding
+
+单元格被强制加了左右各 10px，内容想贴到内容区边缘就得把这一侧拉回来。用负 margin，不要用 `position: relative` —— 后者会把元素推出单元格，在某些机型上引发折行。
+
+```html
+<!-- 贴左（方块、FIG 标签） -->
+<span style="display:inline-block;margin-left:-10px;">…</span>
+
+<!-- 贴右（HABIT、进度条、REPLAY） -->
+<span style="display:block;width:60px;margin-left:auto;margin-right:-10px;
+             text-align:right;white-space:nowrap;">…</span>
+```
+
+### 固定布局的表格要指定每一列
+
+`table-layout: fixed` 下浏览器会**平均分配**列宽，不看你写的内容长度。三列表格如果把 52px 的方块、一句标题、一个短标签平均分，标题列会被挤到折行。
+
+```html
+<table style="table-layout:fixed">
+  <tr>
+    <td style="width:72px">…方块…</td>
+    <td>…标题（占剩余全部）…</td>
+    <td style="width:76px">…标签…</td>
+  </tr>
+</table>
+```
+
+右侧那列按**文字实际宽度 + 20px（被强加的 padding）+ 2px 余量**给。
+
+### 字符不要依赖字形留白
+
+方块 `■□`、竖线 `▌▎` 这类符号在等宽字体里居中对齐，右侧自带空白，边界盒对齐了、看起来还是缩进一截。而且不同字体（Consolas / Menlo / MiSans）留白量不一样。
+
+**需要精确的视觉元素就用盒子画，不要用字符：**
+
+```html
+<!-- 14 格的进度条，每格 3px 宽 -->
+<span style="display:inline-block;width:3px;color:#8b939e;
+             font-family:Helvetica,Arial,sans-serif;">I</span>
+```
+
+每个 `I` 都放在固定宽度的 `inline-block` 里，无论什么字体都是同一宽度。
+
+### 其他已知限制
 
 | 问题 | 现象 | 解法 |
 |---|---|---|
 | `<hr>` 被剥离 | 分隔线消失 | 用带背景色的 `<p>` 代替 |
 | `data:` 图片被剥离 | 占位图消失 | 用外链占位图 |
-| `td` 的 `padding` 撑高不认 | 方块被压窄 | 用 `width`/`height` + `line-height` |
 | `<strong>` 改不了粗细 | 加粗不灵活 | 用 `font-weight` 代替 |
 | 嵌套 span 难编辑 | 点不到真正想改的层 | 全部扁平化 |
+| `vertical-align` 对块级元素无效 | 垂直对齐没反应 | 只有 `td` 和行内元素支持；`td` 居中用 `line-height` |
+
+### 验证顺序
+
+1. 本机画布 —— 看结构对不对
+2. 插件的「预览页」—— 看第三方编辑器的 CSS 怎么改布局
+3. **手机扫码** —— 唯一的最终答案
+
+前两步只用来快速排除明显错误，**不要据它们判断「已经好了」**。
+
 
 ## 文件管理
 
@@ -131,7 +237,7 @@ const byId = new Map()            // id → DOM 节点
 | 删除 | 移到 `.回收站/` 而不是真删 |
 | 保存 | 写文件前把旧版存进 `.备份/`（保留 30 份） |
 
-**防止误覆盖**：如果新内容比旧内容小 50% 以上，拒绝保存并报错 `html-studio/shrink`。
+**防止误覆盖**：如果新内容比旧内容小 50% 以上，拒绝保存并报错 `wechat-typeset/shrink`。
 
 ## 快捷键
 

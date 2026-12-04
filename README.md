@@ -1,8 +1,10 @@
-# HTML Studio
+# 公众号排版
 
-**可视化排版 HTML 富文本，一键复制到微信等平台。**
+**专为微信公众号文章排版：可视化编辑，一键复制到微信编辑器。**
 
 在 DeepSeek Harness 右侧栏里编辑 HTML 文章：点页面里的任意元素就能改样式，同时能看源码、能跳转、能精确调每一个值。
+
+> 这个插件**只针对微信公众号做了适配**。编辑画布套的是微信的排版规则，复制产物也是按微信的改写习惯整理的——换到其他平台，显示和粘贴结果都会失真，所以没有做兼容。
 
 ---
 
@@ -20,6 +22,8 @@
 | **撤销重做** | 全文快照式历史，每一步都能回退 |
 | **文件管理** | 列表、新建、复制、重命名、打开路径、删除 |
 | **自动备份** | 每次保存前把旧版存进备份目录，保留 30 份 |
+| **读取后台草稿** | 配合油猴/脚本猫脚本，把公众号编辑器里的草稿读回插件，可选覆盖当前画布或另存为新文档 |
+| **画布宽度** | 自适应 / 375 / 393 / 414 一键切换，模拟不同手机屏幕下的显示效果 |
 
 ---
 
@@ -27,7 +31,7 @@
 
 传统的富文本编辑器大多基于预设模板：套上一个样式，想再调里面的细节，就得在层层嵌套里找到对应的那一层，改完也未必知道改的到底是什么。
 
-HTML Studio 换了个思路——**直接操作 HTML 本身**：
+公众号排版换了个思路——**直接操作 HTML 本身**：
 
 - 你点中哪个元素，改的就是哪个元素
 - 属性面板显示的就是它真实的内联样式
@@ -41,13 +45,13 @@ HTML Studio 换了个思路——**直接操作 HTML 本身**：
 
 ```powershell
 # 从本地目录安装
-dsh plugin --profile desktop add link:D:/path/to/dsh-html-studio
+dsh plugin --profile desktop add link:D:/path/to/dsh-wechat-typeset
 ```
 
 或者手动建立 junction：
 
 ```powershell
-mklink /J "$env:USERPROFILE\.dsh\profiles\desktop\node_modules\@local\dsh-html-studio" "D:\path\to\dsh-html-studio"
+mklink /J "$env:USERPROFILE\.dsh\profiles\desktop\node_modules\@local\dsh-wechat-typeset" "D:\path\to\dsh-wechat-typeset"
 ```
 
 然后在 `~/.dsh/profiles/desktop/package.json` 里加：
@@ -55,27 +59,44 @@ mklink /J "$env:USERPROFILE\.dsh\profiles\desktop\node_modules\@local\dsh-html-s
 ```json
 {
   "dependencies": {
-    "@local/dsh-html-studio": "link:D:/path/to/dsh-html-studio"
+    "@local/dsh-wechat-typeset": "link:D:/path/to/dsh-wechat-typeset"
   },
   "dsh": {
     "profile": {
-      "bundles": ["@local/dsh-html-studio"]
+      "bundles": ["@local/dsh-wechat-typeset"]
     }
   }
 }
 ```
 
-**重启 DeepSeek Harness**，右侧栏出现「HTML 编辑器」。
+**重启 DeepSeek Harness**，右侧栏出现「公众号排版」。
 
 ---
 
 ## 使用
 
+打开编辑器有两个入口：
+
+- **左侧栏**：点侧边栏的「公众号排版」图标，直接在主区域打开编辑器
+- **右侧栏**：打开 `.html` 文件后，右侧栏会出现「公众号排版」标签页
+
 1. 点「← 文件」打开文件列表
 2. 选一篇 HTML 文章（或新建）
 3. 点页面里的任意元素 → 右侧改它的样式
 4. 改完点「保存」
-5. 点「复制 HTML」→ 粘贴到公众号编辑器的源码模式
+5. 点「复制富文本」→ 直接粘贴到公众号编辑器
+
+### 从公众号编辑器读取后台草稿
+
+> **前置条件**：此功能需要配合 **Tampermonkey（油猴）/ 脚本猫** 等用户脚本管理器使用。插件只提供脚本代码，**需要你自己复制代码、在脚本管理器里新建脚本并保存**，插件不会自动安装。
+
+1. 点工具栏「读取后台草稿」→ 点「复制脚本」
+2. 打开 Tampermonkey 或脚本猫，新建一个脚本，粘贴代码并保存
+3. 刷新公众号编辑器页面，右下角会出现「→ 转到公众号排版」按钮
+4. 点它，插件的「公众号排版」会自动弹窗，选「覆盖当前画布」或「新建文档」
+5. 覆盖是两步确认，且会先把当前内容备份成 `备份-<时间>.html`
+
+接收端口固定为 `127.0.0.1:8899`（面板里可改）。
 
 ---
 
@@ -84,19 +105,30 @@ mklink /J "$env:USERPROFILE\.dsh\profiles\desktop\node_modules\@local\dsh-html-s
 在 `cordis.patch.yml` 里指定工作区：
 
 ```yaml
-- id: dsh-html-studio
-  name: '@local/dsh-html-studio'
+- id: dsh-wechat-typeset
+  name: '@local/dsh-wechat-typeset'
   config:
     workspaceRoot: 'D:\your\workspace'
 ```
 
 ---
 
-## 兼容性
+## 为什么只适配微信
 
-导出的 HTML 用**内联样式 + table 布局**，这是微信编辑器能接受的写法。
+微信编辑器对粘贴进来的 HTML 有一套自己的改写规则，而且和浏览器渲染**并不一致**：
 
-**已在微信编辑器验证通过。** 其他支持富文本粘贴的平台理论上可用，但未逐一测试。
+- 会重写表格：给每个 `td` 加内边距和边框
+- 会套一层全局 reset：清掉默认边距、把最大宽度限制住
+- 会剥离部分标签和属性：`<hr>`、`data:` 图片、`-webkit-*`、`transition` 等
+- **发布预览走的是手机端微信自己的排版引擎**，和电脑上看到的又不一样
+
+这个插件的整条链路，都是围绕这套规则校准的：
+
+- 编辑画布直接套用微信的样式表，保证「编辑所见 == 复制到微信后的所见」
+- 复制富文本时只内联微信认的属性，避免预览环节把样式整批清洗掉
+- 读取后台草稿只对接 `mp.weixin.qq.com`
+
+其他平台的改写规则完全不同，换过去画布显示和复制结果都会失真，因此没有做适配。
 
 ---
 
@@ -114,10 +146,20 @@ mklink /J "$env:USERPROFILE\.dsh\profiles\desktop\node_modules\@local\dsh-html-s
 | 文件 | 作用 |
 |---|---|
 | `client.js` | 浏览器端全部界面与编辑逻辑 |
-| `index.js` | 服务端路由：读写文章、文件管理、备份 |
+| `index.js` | 服务端路由：读写文章、文件管理、备份、后台草稿接收 |
 | `cordis.patch.yml` | DSH 插件注册 |
 
 改完 `client.js` 需要**重启 DSH**；只改文章 HTML 点工具栏的「↻ 刷新」即可。
+
+读取后台草稿的接收端口默认 `8899`，可在插件配置里改：
+
+```yaml
+- id: dsh-wechat-typeset
+  name: '@local/dsh-wechat-typeset'
+  config:
+    workspaceRoot: 'D:\your\workspace'
+    pushPort: 8899
+```
 
 技术细节见 [docs/DETAIL.md](docs/DETAIL.md)。
 

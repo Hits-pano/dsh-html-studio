@@ -14,9 +14,9 @@
  *   never steal Ctrl+Z from the chat composer.
  */
 
-const PLUGIN_ID = '@local/dsh-html-studio'
-const EDITOR_KIND = 'html-studio'
-const ROUTE = '/dsh-html-studio/article'
+const PLUGIN_ID = '@local/dsh-wechat-typeset'
+const EDITOR_KIND = 'wechat-typeset'
+const ROUTE = '/dsh-wechat-typeset/article'
 
 /**
  * A publicly hosted grey placeholder image.
@@ -27,8 +27,14 @@ const ROUTE = '/dsh-html-studio/article'
  * swapped out, and a broken-looking square makes that obvious.
  */
 const PLACEHOLDER_URL = 'https://placehold.co/800x450/dddddd/888888/png?text=IMAGE'
-const FILES_ROUTE = '/dsh-html-studio/article-files'
-const ACTION_ROUTE = '/dsh-html-studio/article-action'
+const FILES_ROUTE = '/dsh-wechat-typeset/article-files'
+const ACTION_ROUTE = '/dsh-wechat-typeset/article-action'
+// Where the userscript push is read back from (host side stores it).
+const PUSH_ROUTE = '/dsh-wechat-typeset/push'
+// The userscript posts to a fixed local port, not the DSH one: the DSH port
+// changes between launches and an installed userscript cannot follow it.
+const PUSH_POST_PATH = '/dsh-wechat-typeset/editor-html'
+const PUSH_PORT = 8899
 
 
 
@@ -38,6 +44,41 @@ const ACTION_ROUTE = '/dsh-html-studio/article-action'
 // clicked or styled at all.
 // Everything the insert menu can add, in display order. A leading marker keeps
 // the three families readable without nested <optgroup> elements.
+
+/**
+ * The WeChat platform CSS, scoped to the editor canvas.
+ *
+ * WeChat applies this stylesheet to published articles. The editor canvas lives
+ * in the host document,
+ * so the same blanket selectors would restyle the whole panel. Every rule that
+ * targets document content is therefore narrow-cast under `#studio-canvas`
+ * (the wrapper that holds the live surface), while the `msg-content` rules keep
+ * their original selectors because the wrapper also carries that class. Page
+ * scaffolding (`html`, `body`, `#main-content`, the print block) is left out:
+ * the editor shows the article, not the share page shell around it.
+ */
+const SCOPED_WECHAT_CSS = `#studio-canvas{max-width:100%;min-width:0;}
+#studio-canvas,#studio-canvas *{max-width:100%!important;margin:0;padding:0;box-sizing:border-box!important;-webkit-box-sizing:border-box!important;word-wrap:break-word!important}
+#studio-canvas h1,#studio-canvas h2,#studio-canvas h3,#studio-canvas h4,#studio-canvas h5,#studio-canvas h6{font-weight:400;font-size:16px}
+#studio-canvas a{color:#607fa6;text-decoration:none}
+#studio-canvas p{clear:both;margin:0 0;min-height:1em;white-space:normal;}
+#studio-canvas img{*zoom:1;max-width:100%;*max-width:96%;height:auto!important;}
+#studio-canvas table{border-collapse:collapse;display:table;width:100%!important;}
+#studio-canvas td,#studio-canvas th{word-wrap:break-word;word-break:break-all;-webkit-hyphens:auto;-ms-hyphens:auto;hyphens:auto;padding:5px 10px;border:1px solid #DDD;}
+#studio-canvas fieldset{border:0 none;}
+#studio-canvas fieldset img{width:100%;max-width:-moz-fit-content;max-width:-webkit-fit-content;}
+.msg-content{overflow:hidden;color:#3e3e3e;position:relative;text-align:justify;}
+.msg-content *{max-width:100%!important;box-sizing:border-box!important;-webkit-box-sizing:border-box!important;word-wrap:break-word!important}
+.msg-content p{clear:both;min-height:1em;white-space:normal;}
+.msg-content em{font-style:italic}
+.msg-content fieldset{min-width:0}
+.msg-content .list-paddingleft-2{padding-left:30px}
+.msg-content blockquote{margin:0;padding-left:10px;border-left:3px solid #dbdbdb}
+.msg-content{font-size:17px;font-family:微软雅黑!important;}
+.clearfix:before,.clearfix:after{content:" ";display:table;}
+.clearfix:after{clear:both;}
+`
+
 const INSERT_ITEMS = [
   ['h1', '— 大标题 h1'],
   ['h2', '— 小标题 h2'],
@@ -166,8 +207,6 @@ const BTN = {
   fontSize: '11px',
 }
 
-const BTN_ON = { ...BTN, background: '#247bbf', borderColor: '#247bbf', color: '#fff' }
-
 window.__ModuleLoader__.load({
   id: PLUGIN_ID,
   factory(require) {
@@ -182,7 +221,7 @@ window.__ModuleLoader__.load({
      * variable would update without React ever re-rendering the title, leaving
      * the tab stuck on its initial text.
      */
-    const titleStore = { text: 'HTML 编辑器', listeners: new Set() }
+    const titleStore = { text: '公众号排版', listeners: new Set() }
 
     function setTitleText(next) {
       if (titleStore.text === next) return
@@ -528,12 +567,12 @@ window.__ModuleLoader__.load({
      */
     function locateElementInSource(root, el, source) {
       if (!root || !el || !source) return null
-      if (el.hasAttribute && el.hasAttribute('data-html-studio-bare')) return null
+      if (el.hasAttribute && el.hasAttribute('data-wechat-typeset-bare')) return null
 
       const tag = el.tagName.toLowerCase()
       const sameTag = Array.prototype.filter.call(
         root.querySelectorAll(el.tagName),
-        (node) => !(node.hasAttribute && node.hasAttribute('data-html-studio-bare')),
+        (node) => !(node.hasAttribute && node.hasAttribute('data-wechat-typeset-bare')),
       )
       const ordinal = sameTag.indexOf(el)
       if (ordinal < 0) return null
@@ -648,7 +687,7 @@ window.__ModuleLoader__.load({
       runs.forEach((nodes) => {
         if (!nodes.length || !nodes[0].parentNode) return
         const span = document.createElement('span')
-        span.setAttribute('data-html-studio-bare', '')
+        span.setAttribute('data-wechat-typeset-bare', '')
         nodes[0].parentNode.insertBefore(span, nodes[0])
         nodes.forEach((node) => span.appendChild(node))
       })
@@ -677,7 +716,7 @@ window.__ModuleLoader__.load({
         this.setState({ info })
         // Keep the details in the console too, for copy-paste.
         try {
-          console.error('[dsh-html-studio] render failed', error, info)
+          console.error('[dsh-wechat-typeset] render failed', error, info)
         } catch {}
       }
 
@@ -847,6 +886,24 @@ window.__ModuleLoader__.load({
       // The editor column shows either the document or its copyable source;
       // a tab row under the toolbar switches between them.
       const [viewTab, setViewTab] = React.useState('preview')
+      // Canvas display width, so the article can be previewed at phone widths.
+      // 560 is the natural width the editor has always used.
+      const [canvasWidth, setCanvasWidth] = React.useState(560)
+      // The import dialog lists the .html files already in this folder. An OS
+      // file picker was tried and abandoned: it needs a separate process, which
+      // endpoint protection flags and DSH blocks.
+      const [importOpen, setImportOpen] = React.useState(false)
+      const [importList, setImportList] = React.useState([])
+      const [importError, setImportError] = React.useState('')
+      // Navigation state for the import browser: current directory, its parent,
+      // the sub-folders shown alongside the files, and the folder it opens in.
+      const [importDirs, setImportDirs] = React.useState([])
+      const [importPath, setImportPath] = React.useState('')
+      const [importParent, setImportParent] = React.useState('')
+      const [importStart, setImportStart] = React.useState('')
+      // What the path box shows. Kept apart from importPath so typing does not
+      // fight with navigation: it is only committed on Enter or the button.
+      const [importTyped, setImportTyped] = React.useState('')
       // Share of the pane given to the code panel; the editor takes the rest.
       // `lastCodeShare` remembers the expanded size so the toggle can restore it
       // instead of always snapping back to the default.
@@ -862,6 +919,21 @@ window.__ModuleLoader__.load({
       // The textarea in the code panel, for scrolling to the highlight.
       const codeBoxRef = React.useRef(null)
       const [copiedCode, setCopiedCode] = React.useState(false)
+      // Flips the editor's own copy button to "已复制" briefly after a copy.
+      const [editorCopied, setEditorCopied] = React.useState(false)
+      // WeChat push panel: whether it is open, what the last push looks like,
+      // plus the busy/copied flags its two buttons show.
+      const [pushOpen, setPushOpen] = React.useState(false)
+      const [pushInfo, setPushInfo] = React.useState(null)
+      const [pushBusy, setPushBusy] = React.useState(false)
+      const [pushCopied, setPushCopied] = React.useState(false)
+      // Port the userscript posts to. Editable so it can be pointed at the DSH
+      // port when the fixed one is taken or blocked.
+      const [pushPortInput, setPushPortInput] = React.useState(String(PUSH_PORT))
+      // A push that arrived while the panel was closed; shown as a popup so the
+      // user can choose overwrite / new before anything is touched.
+      const [pushNotice, setPushNotice] = React.useState(null)
+      const [pushConfirm, setPushConfirm] = React.useState(false)
 
       const [status, setStatus] = React.useState('')
       const [saving, setSaving] = React.useState(false)
@@ -872,6 +944,11 @@ window.__ModuleLoader__.load({
 
       // True when the editor DOM holds style edits not yet written into `doc`.
       const [styleDirty, setStyleDirty] = React.useState(false)
+      // Bumped after every direct DOM style write. The selection box measures
+      // the element's box, and applyStyle deliberately does NOT touch `doc`
+      // (rebuilding the editor per keystroke made the menu blink), so without a
+      // separate signal the overlay stayed where the element used to be.
+      const [styleVersion, setStyleVersion] = React.useState(0)
       // The file counts as changed if either `doc` moved or styles were edited.
       const dirty = doc !== savedDoc || styleDirty
       const canUndo = history.length > 0
@@ -895,7 +972,7 @@ window.__ModuleLoader__.load({
         // Strip every editor-only decoration before reading the document, then
         // put it back so the user keeps seeing the same view.
         const restore = []
-        for (const className of ['dsh-html-studio-active', 'dsh-html-studio-imgwrap']) {
+        for (const className of ['dsh-wechat-typeset-active', 'dsh-wechat-typeset-imgwrap']) {
           root.querySelectorAll(`.${className}`).forEach((node) => {
             node.classList.remove(className)
             restore.push([node, className])
@@ -904,7 +981,7 @@ window.__ModuleLoader__.load({
 
         // The bare-text wrappers exist only for clicking; unwrap them so the
         // saved document keeps the author's original markup.
-        const bareWrappers = Array.from(root.querySelectorAll('span[data-html-studio-bare]'))
+        const bareWrappers = Array.from(root.querySelectorAll('span[data-wechat-typeset-bare]'))
         const unwrappedParents = []
         bareWrappers.forEach((span) => {
           const parent = span.parentNode
@@ -1102,11 +1179,57 @@ window.__ModuleLoader__.load({
         [],
       )
 
+      /**
+       * Opens the import dialog and loads the folder's .html files.
+       *
+       * The list comes from the Host rather than an OS dialog: spawning a file
+       * picker process trips endpoint protection and DSH's attack-surface
+       * check, while listing a directory costs nothing and shows the files that
+       * are actually importable.
+       */
+      /** Loads one directory into the import browser. An empty path lists drives. */
+      const loadImportDir = React.useCallback(async (target) => {
+        setImportError('')
+        try {
+          const query = new URLSearchParams({ do: 'browse', t: String(Date.now()) })
+          if (target) query.set('path', target)
+          const response = await fetch(`${ACTION_ROUTE}?${query}`, { cache: 'no-store' })
+          const result = await response.json()
+          if (!result?.ok) throw new Error(result?.message ?? '读取目录失败')
+          setImportPath(result.path ?? '')
+          setImportTyped(result.path ?? '')
+          setImportParent(result.parent ?? '')
+          setImportList(Array.isArray(result.files) ? result.files : [])
+          setImportDirs(Array.isArray(result.dirs) ? result.dirs : [])
+          if (result.root) setImportStart((prev) => prev || result.root)
+        } catch (err) {
+          setImportError(String(err?.message ?? err))
+          setImportList([])
+          setImportDirs([])
+        }
+      }, [])
+
+      const openImport = React.useCallback(async () => {
+        setImportOpen(true)
+        // Opens in the article's own folder: the files the user most likely
+        // wants are already there, and they can navigate away from it.
+        await loadImportDir(importStart || '')
+      }, [importStart, loadImportDir])
+
+      const confirmImport = React.useCallback(
+        async (file) => {
+          setImportOpen(false)
+          const result = await runAction({ do: 'import', path: file.path })
+          if (result?.ok) setHitInfo(`已导入「${result.name}」`)
+        },
+        [runAction],
+      )
+
       /** Returns to the file list. */
       const closeFile = React.useCallback(() => {
         if (doc && doc !== savedDoc && !window.confirm?.('有未保存的修改，确定返回列表？')) return
         setOpenedFile('')
-        setTitleText('HTML 编辑器')
+        setTitleText('公众号排版')
         setPhase('list')
         setSelectedPath('')
         setSelectedStyle({})
@@ -1166,7 +1289,7 @@ window.__ModuleLoader__.load({
           const img = el.querySelector('img')
           if (!img) return
           if ((el.textContent ?? '').trim().length > 0) return
-          el.classList.add('dsh-html-studio-imgwrap')
+          el.classList.add('dsh-wechat-typeset-imgwrap')
         })
         if (wrapRef.current) wrapRef.current.scrollTop = scroll
         // The editor div is unmounted on the code tab, so returning to it creates
@@ -1231,10 +1354,26 @@ window.__ModuleLoader__.load({
           }
           const r = el.getBoundingClientRect()
           const cs = window.getComputedStyle(el)
-          const mt = Number.parseFloat(cs.marginTop) || 0
-          const mb = Number.parseFloat(cs.marginBottom) || 0
-          const ml = Number.parseFloat(cs.marginLeft) || 0
-          const mr = Number.parseFloat(cs.marginRight) || 0
+          // Negative margins are a WeChat typesetting idiom: the numbered badge
+          // and the section headings pull themselves out by -10px. The element's
+          // own rect already includes that visual shift, so expanding the box by
+          // a negative margin pushes the highlight off the element instead of
+          // onto it — measured exactly -10px on those three elements while every
+          // plain block lined up. Clamp the contribution to zero: positive
+          // margins still get enclosed, negative ones add nothing.
+          const nonNegative = (v) => (Number.isFinite(v) && v > 0 ? v : 0)
+          const ownStyle = readStyleMap(el.getAttribute('style'))
+          // getComputedStyle resolves `auto` to the pixels it took up (measured:
+          // 176px), so the computed value cannot be used to detect it — adding
+          // those pixels made the highlight balloon past the picture. The
+          // declared value from the style attribute is the only reliable
+          // indicator, so autos are read from there and contribute nothing.
+          const autoMetal = (prop, computed) =>
+            ownStyle[prop] === 'auto' ? 0 : Number.parseFloat(computed) || 0
+          const ml = nonNegative(autoMetal('margin-left', cs.marginLeft))
+          const mr = nonNegative(autoMetal('margin-right', cs.marginRight))
+          const mt = nonNegative(Number.parseFloat(cs.marginTop) || 0)
+          const mb = nonNegative(Number.parseFloat(cs.marginBottom) || 0)
           // Measured against the surface, which is the overlay's offset parent:
           // both move together when the pane scrolls, so no scroll offset is
           // needed and the box stays glued to the element.
@@ -1259,7 +1398,7 @@ window.__ModuleLoader__.load({
           wrap?.removeEventListener('scroll', measure)
           window.removeEventListener('resize', measure)
         }
-      }, [selectedPath, doc, phase, viewTab])
+      }, [selectedPath, doc, phase, viewTab, styleVersion])
 
       /** Reads the selected element's current state into the panel. */
       const refreshSelection = React.useCallback(() => {
@@ -1310,41 +1449,46 @@ window.__ModuleLoader__.load({
       // exporting the article never carries it.
       React.useEffect(() => {
         const styleEl = document.createElement('style')
-        styleEl.setAttribute('data-dsh-html-studio-ui', '')
+        styleEl.setAttribute('data-dsh-wechat-typeset-ui', '')
         styleEl.textContent = [
           // Selection overlay: a soft blue veil over the element's margin box that
           // breathes, plus a dashed edge so the extent stays readable while the
           // fill is at its faintest.
-          '.dsh-html-studio-sel{position:absolute;pointer-events:none;box-sizing:border-box;'
+          '.dsh-wechat-typeset-sel{position:absolute;pointer-events:none;box-sizing:border-box;'
           + 'border:2px solid #247bbf;'
           + 'border-radius:2px;'
           + 'box-shadow:0 0 0 1px #ffffff,0 0 0 3px rgba(36,123,191,.45),0 0 14px rgba(36,123,191,.55);'
           + 'background:linear-gradient(135deg,rgba(36,123,191,.18),rgba(36,123,191,.42));'
-          + 'animation:dsh-html-studio-breathe 1.4s ease-in-out infinite;}'
-          + '@keyframes dsh-html-studio-breathe{0%,100%{opacity:.55}50%{opacity:1}}'
-          + '@media (prefers-reduced-motion: reduce){.dsh-html-studio-sel{animation:none;opacity:.9}}',
+          + 'animation:dsh-wechat-typeset-breathe 1.4s ease-in-out infinite;}'
+          + '@keyframes dsh-wechat-typeset-breathe{0%,100%{opacity:.55}50%{opacity:1}}'
+          + '@media (prefers-reduced-motion: reduce){.dsh-wechat-typeset-sel{animation:none;opacity:.9}}',
           // A wrapper holding only an image lets clicks reach the image.
-          '.dsh-html-studio-imgwrap{pointer-events:none;}',
-          '.dsh-html-studio-imgwrap img{pointer-events:auto;cursor:pointer;}',
-          '[data-html-studio-root] img{cursor:pointer;}',
+          '.dsh-wechat-typeset-imgwrap{pointer-events:none;}',
+          '.dsh-wechat-typeset-imgwrap img{pointer-events:auto;cursor:pointer;}',
+          '[data-wechat-typeset-root] img{cursor:pointer;}',
           // Native controls inside the dark context menu: a select and a colour
           // swatch otherwise paint with the platform's light colours and vanish.
-          '.dsh-html-studio-menu select,.dsh-html-studio-menu input,.dsh-html-studio-menu textarea{color:#d2d7de;}',
-          '.dsh-html-studio-menu select option{background:#22262d;color:#d2d7de;}',
-          '.dsh-html-studio-menu input[type="color"]{background:transparent;}',
-          '.dsh-html-studio-menu ::placeholder{color:#6b727c;}',
-          '.dsh-html-studio-menu button:hover{background:rgba(255,255,255,0.08);}',
-          '.dsh-html-studio-menu::-webkit-scrollbar{width:8px;}',
-          '.dsh-html-studio-menu::-webkit-scrollbar-thumb{background:#4d545e;border-radius:4px;}',
-          '.dsh-html-studio-menu::-webkit-scrollbar-track{background:transparent;}',
-          '.dsh-html-studio-codeLayer::-webkit-scrollbar{display:none;}',
+          '.dsh-wechat-typeset-menu select,.dsh-wechat-typeset-menu input,.dsh-wechat-typeset-menu textarea{color:#d2d7de;}',
+          '.dsh-wechat-typeset-menu select option{background:#22262d;color:#d2d7de;}',
+          '.dsh-wechat-typeset-menu input[type="color"]{background:transparent;}',
+          '.dsh-wechat-typeset-menu ::placeholder{color:#6b727c;}',
+          '.dsh-wechat-typeset-menu button:hover{background:rgba(255,255,255,0.08);}',
+          '.dsh-wechat-typeset-menu::-webkit-scrollbar{width:8px;}',
+          '.dsh-wechat-typeset-menu::-webkit-scrollbar-thumb{background:#4d545e;border-radius:4px;}',
+          '.dsh-wechat-typeset-menu::-webkit-scrollbar-track{background:transparent;}',
+          '.dsh-wechat-typeset-codeLayer::-webkit-scrollbar{display:none;}',
+          // The textarea carries the real scrolling, but a visible scrollbar
+          // narrows its content box while the colour layer has none — the two
+          // then wrap at different columns and every highlight drifts out of
+          // alignment with the text. Hide it the same way on both layers.
+          '.dsh-wechat-typeset-codeBox::-webkit-scrollbar{display:none;}',
           '@keyframes dsh-code-breathe{0%,100%{background:rgba(36,123,191,0.20)}'
           + '50%{background:rgba(36,123,191,0.45)}}',
-          '@keyframes dsh-html-studio-flash{0%{background:rgba(36,123,191,0)}'
+          '@keyframes dsh-wechat-typeset-flash{0%{background:rgba(36,123,191,0)}'
           + '20%{background:rgba(36,123,191,0.24);color:#247bbf;font-weight:600}'
           + '65%{background:rgba(36,123,191,0.10);color:#247bbf}'
           + '100%{background:rgba(36,123,191,0);font-weight:400}}'
-          + '.dsh-html-studio-status-flash{animation:dsh-html-studio-flash 1.5s ease-out}',
+          + '.dsh-wechat-typeset-status-flash{animation:dsh-wechat-typeset-flash 1.5s ease-out}',
         ].join('')
         document.head.appendChild(styleEl)
         return () => {
@@ -1376,12 +1520,12 @@ window.__ModuleLoader__.load({
           while (el && el !== root && !byElement.has(el)) el = el.parentElement
           if (!el || el === root || !byElement.has(el)) return
           // Never hand back an auto wrapper.
-          if (el.hasAttribute?.('data-html-studio-bare')) el = el.parentElement ?? el
+          if (el.hasAttribute?.('data-wechat-typeset-bare')) el = el.parentElement ?? el
 
           // The auto-wrapping spans that make bare text clickable are removed
           // again when the document is saved, so styling one would be lost.
           // Selecting its block-level parent is what the user actually means.
-          const isBare = (node) => node instanceof HTMLElement && node.hasAttribute('data-html-studio-bare')
+          const isBare = (node) => node instanceof HTMLElement && node.hasAttribute('data-wechat-typeset-bare')
 
           // When the target is itself tagged, prefer it over any ancestor.
           if (byElement.has(target)) el = isBare(target) ? target.parentElement ?? target : target
@@ -1419,10 +1563,10 @@ window.__ModuleLoader__.load({
           // the document is re-read from root.innerHTML on every commit, so
           // writing el.style.outline would bake a debug outline into the
           // article and ship it to the editor.
-          root.querySelectorAll('.dsh-html-studio-active').forEach((node) => {
-            node.classList.remove('dsh-html-studio-active')
+          root.querySelectorAll('.dsh-wechat-typeset-active').forEach((node) => {
+            node.classList.remove('dsh-wechat-typeset-active')
           })
-          el.classList.add('dsh-html-studio-active')
+          el.classList.add('dsh-wechat-typeset-active')
           setSelectedPath(byElement.get(el) ?? '')
           // Take focus so the arrow keys act on this selection straight away.
           wrapRef.current?.focus?.({ preventScroll: true })
@@ -1933,13 +2077,37 @@ window.__ModuleLoader__.load({
           const el = elementOf(selectedPath)
           if (!el) return
 
-          // `text-align` does nothing on an <img> itself; it has to go on the
-          // block that holds it, which is what the user means by "align this
-          // picture left/centre/right".
-          const target = key === 'text-align' && el.tagName === 'IMG' ? el.parentElement ?? el : el
+          // Aligning an image depends on how it is laid out.
+          //   display:block  — text-align does nothing; centring means
+          //                    `margin-left/right: auto` on the image itself.
+          //                    This is what placeholder images use, and it was
+          //                    the reason "centre" appeared to do nothing.
+          //   inline         — text-align has to go on the containing block.
+          const isImage = el.tagName === 'IMG'
+          // `window.` is required: getComputedStyle is not a bare global in this
+          // module scope, and calling it unqualified threw, aborting the whole
+          // handler — which is why the click appeared to do nothing.
+          const imageDisplay = isImage ? window.getComputedStyle(el).display : ''
+          const imageIsBlock = imageDisplay === 'block' || imageDisplay === 'flex'
+          const target = isImage && !imageIsBlock ? el.parentElement ?? el : el
 
           const next = { ...readStyleMap(target.getAttribute('style')) }
-          if (value === '') {
+          if (key === 'text-align' && imageIsBlock) {
+            // A block image is centred with auto side margins, not text-align.
+            // Clearing it removes the auto margins so the image returns to
+            // its default flow.
+            if (value === 'center') {
+              next['margin-left'] = 'auto'
+              next['margin-right'] = 'auto'
+            } else if (value === '') {
+              delete next['margin-left']
+              delete next['margin-right']
+            } else {
+              // left / right: pin one side, let the other take the slack.
+              next['margin-left'] = value === 'right' ? 'auto' : '0'
+              next['margin-right'] = value === 'left' ? 'auto' : '0'
+            }
+          } else if (value === '') {
             delete next[key]
           } else {
             const rawValue = String(value).trim()
@@ -1967,6 +2135,8 @@ window.__ModuleLoader__.load({
             }
           }
           target.setAttribute('style', styleToString(next))
+          // Ask the overlay to re-measure: the element just moved or resized.
+          setStyleVersion((v) => v + 1)
           if (record) {
             setSelectedStyle(next)
             // Only the history is recorded here; `doc` is refreshed on the next
@@ -2025,11 +2195,16 @@ window.__ModuleLoader__.load({
         }
       }, [insertOpen])
 
+      // `ratio` is written as a CSS aspect-ratio value. An earlier version set
+      // `height: 56.25%`, but a percentage height resolves against the parent's
+      // HEIGHT — which is auto here — so it was dropped and every preset fell
+      // back to the image's own 16:9 shape. aspect-ratio is relative to width,
+      // which is what these presets mean.
       const PLACEHOLDER_PRESETS = {
-        wide: { label: '满宽 16:9', width: '100%', paddingTop: '56.25%' },
-        square: { label: '方形 1:1', width: '100%', paddingTop: '100%' },
-        portrait: { label: '竖图 3:4', width: '100%', paddingTop: '133.33%' },
-        half: { label: '半宽 16:9', width: '50%', paddingTop: '56.25%' },
+        wide: { label: '满宽 16:9', width: '100%', ratio: '16 / 9' },
+        square: { label: '方形 1:1', width: '100%', ratio: '1 / 1' },
+        portrait: { label: '竖图 3:4', width: '100%', ratio: '3 / 4' },
+        half: { label: '半宽 16:9', width: '50%', ratio: '16 / 9' },
       }
 
       const insertPlaceholder = React.useCallback((presetKey) => {
@@ -2055,15 +2230,15 @@ window.__ModuleLoader__.load({
         // A hosted grey tile keeps the element an image, which is what makes the
         // one-click replacement work.
         const preset = PLACEHOLDER_PRESETS[presetKey ?? placeholderPreset] ?? PLACEHOLDER_PRESETS.wide
-        // `padding-top` carries the aspect ratio: it resolves against the width,
-        // so the box keeps its shape whether the column is 320px or 600px wide.
+        // The box keeps its shape whatever the column width is, because
+        // aspect-ratio is measured against the width that `width` just set.
         const img = document.createElement('img')
         img.setAttribute('src', PLACEHOLDER_URL)
         img.setAttribute('alt', '图片占位·替换此处')
-        img.setAttribute('width', preset.width.replace('%', '%'))
+        img.setAttribute('width', preset.width)
         img.setAttribute(
           'style',
-          'display:block;width:' + preset.width + ';height:' + preset.paddingTop + ';'
+          'display:block;width:' + preset.width + ';height:auto;aspect-ratio:' + preset.ratio + ';'
             + 'object-fit:cover;vertical-align:bottom;background:#3a3f47;',
         )
         const markup = img.outerHTML
@@ -2410,6 +2585,32 @@ window.__ModuleLoader__.load({
             saving ? '保存中…' : dirty ? '保存' : '已保存',
           ),
         ),
+        // Canvas width: preview the article at the common phone widths.
+        h(
+          'div',
+          { style: groupStyle({}), title: '画布显示宽度（模拟不同手机屏幕）' },
+          ...[
+            ['自适应', 560],
+            ['375', 375],
+            ['393', 393],
+            ['414', 414],
+          ].map(([label, width], index) =>
+            h(
+              'button',
+              {
+                key: width,
+                type: 'button',
+                onClick: () => setCanvasWidth(width),
+                style: groupButton({
+                  first: index === 0,
+                  enabled: true,
+                  active: canvasWidth === width,
+                }),
+              },
+              label,
+            ),
+          ),
+        ),
         // Selection navigation: moves the highlight, never the document.
         h(
           'div',
@@ -2528,6 +2729,40 @@ window.__ModuleLoader__.load({
               )
             : null,
         ),
+        // Copies the article as rich text straight from the editor, so the user
+        // does not have to switch to the preview page first. See copyEditorRich.
+        h(
+          'div',
+          { style: groupStyle({}), title: '复制成富文本，粘到公众号编辑器可保留排版' },
+          h(
+            'button',
+            {
+              type: 'button',
+              onClick: () => void copyEditorRich(),
+              style: groupButton({ first: true, enabled: true, active: editorCopied }),
+            },
+            editorCopied ? '已复制' : '复制富文本',
+          ),
+        ),
+        // Receives the WeChat editor's content through the bundled userscript and
+        // lets it be pulled into the canvas.
+        h(
+          'div',
+          { style: groupStyle({}) },
+          h(
+            'button',
+            {
+              type: 'button',
+              title: '通过油猴脚本，把微信公众平台后台的草稿内容读取到编辑画布',
+              onClick: () => {
+                void refreshPush()
+                setPushOpen(true)
+              },
+              style: groupButton({ first: true, enabled: true, active: pushOpen }),
+            },
+            '读取后台草稿',
+          ),
+        ),
       )
 
       // The status line gets its own row under the toolbar: sharing a line with
@@ -2552,7 +2787,7 @@ window.__ModuleLoader__.load({
           'span',
           {
             key: statusText,
-            className: isDefaultStatus ? undefined : 'dsh-html-studio-status-flash',
+            className: isDefaultStatus ? undefined : 'dsh-wechat-typeset-status-flash',
             style: {
               opacity: isDefaultStatus ? 0.5 : 0.85,
               minWidth: 0,
@@ -2715,6 +2950,19 @@ window.__ModuleLoader__.load({
             const root = surfaceRef.current
             const el = root && selectedPath ? elementOf(selectedPath) : undefined
             if (!el) return value
+            if (field.axis === 'h' && el.tagName === 'IMG') {
+              // A block image is aligned through auto side margins, not
+              // text-align, so the highlight has to be derived from those.
+              const own = readStyleMap(el.getAttribute('style'))
+              const display = own.display || window.getComputedStyle(el).display
+              if (display === 'block' || display === 'flex') {
+                const ml = own['margin-left']
+                const mr = own['margin-right']
+                if (ml === 'auto' && mr === 'auto') return 'center'
+                if (ml === 'auto') return 'right'
+                return ''
+              }
+            }
             const own = readStyleMap(el.getAttribute('style'))[field.key]
             return own ?? ''
           })()
@@ -3917,6 +4165,872 @@ window.__ModuleLoader__.load({
         syncCodeScroll()
       }, [codeHit, codeText])
 
+      // Import dialog: a plain list of the folder's .html files. Each row is a
+      // button, so clicking one imports it and closes the dialog.
+      /**
+       * The userscript that pushes the WeChat editor's content here.
+       *
+       * Generated rather than shipped as a fixed file: the DSH port changes
+       * between launches, so the script must post to whatever port this window
+       * is served from.
+       */
+      /**
+       * Polls for a push so one that arrives while the panel is closed still
+       * reaches the user.
+       *
+       * The first tick only records the current timestamp: a push left over from
+       * a previous session must not pop up unasked. Every later change of `at`
+       * means a fresh push.
+       */
+      React.useEffect(() => {
+        let lastAt = 0
+        let primed = false
+        let stopped = false
+        const tick = async () => {
+          if (stopped) return
+          try {
+            const response = await fetch(`${PUSH_ROUTE}?t=${Date.now()}`, { cache: 'no-store' })
+            const result = await response.json()
+            if (!result?.ok || !result?.exists) return
+            if (!primed) {
+              lastAt = result.at
+              primed = true
+              return
+            }
+            if (result.at !== lastAt) {
+              lastAt = result.at
+              setPushNotice(result)
+              setPushConfirm(false)
+            }
+          } catch (err) {
+            // A restarting DSH or closed service: the next tick retries.
+          }
+        }
+        void tick()
+        const timer = setInterval(() => void tick(), 2000)
+        return () => {
+          stopped = true
+          clearInterval(timer)
+        }
+      }, [])
+
+      /** Applies the pending push: overwrite the open file, or save as new. */
+      const adoptPush = React.useCallback(
+        async (mode) => {
+          const notice = pushNotice
+          if (!notice) return
+          setPushBusy(true)
+          try {
+            const response = await fetch(`${PUSH_ROUTE}-adopt`, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({
+                mode,
+                html: notice.html,
+                currentHtml: doc,
+                file: openedFile || '',
+              }),
+            })
+            const result = await response.json()
+            if (!result?.ok) throw new Error(result?.message ?? '操作失败')
+            setPushNotice(null)
+            setPushConfirm(false)
+            if (mode === 'overwrite') {
+              setDoc(notice.html)
+              setSavedDoc(notice.html)
+              setHistory([])
+              setFuture([])
+              setSelectedPath('')
+              setSelectedStyle({})
+              setSelectedText('')
+              setPhase('ready')
+              setHitInfo(result.backup ? `已覆盖，原内容备份为 ${result.backup}` : '已覆盖')
+            } else {
+              await openFile(result.file)
+              setHitInfo('已另存为 ' + result.file)
+            }
+          } catch (err) {
+            setHitInfo('导入失败：' + String(err?.message ?? err))
+          } finally {
+            setPushBusy(false)
+          }
+        },
+        [pushNotice, doc, openedFile, openFile],
+      )
+
+      const buildUserscript = (port = PUSH_PORT) => {
+        const endpoint = `http://127.0.0.1:${port}${PUSH_POST_PATH}`
+        return [
+          '// ==UserScript==',
+          '// @name         微信编辑器 → 公众号排版',
+          '// @namespace    dsh-wechat-typeset',
+          '// @version      1.0.0',
+          '// @description  把公众号编辑器里的内容推送到 DSH 的公众号排版',
+          '// @match        https://mp.weixin.qq.com/*',
+          '// @grant        none',
+          '// ==/UserScript==',
+          '(function () {',
+          "  'use strict'",
+          `  var ENDPOINT = '${endpoint}'`,
+          '',
+          '  function grab() {',
+          '    // WeChat keeps several editable fields (title, digest, body). The body',
+          '    // is the one with the most markup, so take the longest candidate rather',
+          '    // than whichever happens to come first in the DOM.',
+          "    var best = ''",
+          '    function scan(doc) {',
+          '      var nodes = doc.querySelectorAll(',
+          "        '[contenteditable=\"true\"], [contenteditable=\"\"]'",
+          '      )',
+          '      for (var i = 0; i < nodes.length; i++) {',
+          "        var markup = nodes[i].innerHTML || ''",
+          '        if (markup.length > best.length) best = markup',
+          '      }',
+          '    }',
+          '    scan(document)',
+          "    var frames = document.querySelectorAll('iframe')",
+          '    for (var f = 0; f < frames.length; f++) {',
+          '      try {',
+          '        var doc = frames[f].contentDocument',
+          '        if (doc) scan(doc)',
+          '      } catch (e) {',
+          '        // Cross-origin frame: nothing readable in it.',
+          '      }',
+          '    }',
+          '    if (best) return best',
+          "    var box = document.querySelector('.edui-body-container')",
+          '    if (box) return box.innerHTML',
+          "    return ''",
+          '  }',
+          '',
+          '  function ensure() {',
+          "    if (document.getElementById('dsh-push')) return",
+          "    var b = document.createElement('button')",
+          "    b.id = 'dsh-push'",
+          "    b.textContent = '→ 转到公众号排版'",
+          "    b.style.cssText = 'position:fixed;right:18px;bottom:88px;z-index:999999;padding:9px 14px;border:0;border-radius:8px;background:#07c160;color:#fff;font-size:14px;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.25)'",
+          '    b.onclick = function () {',
+          '      var html = grab()',
+          "      if (!html) { alert('没有找到编辑器内容'); return }",
+          '      fetch(ENDPOINT, {',
+          "        method: 'POST',",
+          "        headers: { 'content-type': 'application/json' },",
+          '        body: JSON.stringify({ html: html, capturedAt: new Date().toISOString(), pageUrl: location.href }),',
+          '      })',
+          '        .then(function (r) { return r.json() })',
+          '        .then(function (d) {',
+          '          if (d && d.ok) {',
+          "            b.textContent = '✓ 已推送'",
+          "            setTimeout(function () { b.textContent = '→ 转到公众号排版' }, 1500)",
+          '          } else {',
+          "            alert('服务器拒绝：' + (d && d.message ? d.message : '未知原因'))",
+          '          }',
+          '        })',
+          "        .catch(function (e) { alert('推送失败：' + e.message) })",
+          '    }',
+          '    document.body.appendChild(b)',
+          '  }',
+          '  setInterval(ensure, 1500)',
+          '})()',
+        ].join('\n')
+      }
+
+      /** Reads the last push so the panel can show it. */
+      const refreshPush = React.useCallback(async () => {
+        try {
+          const response = await fetch(`${PUSH_ROUTE}?t=${Date.now()}`, { cache: 'no-store' })
+          const result = await response.json()
+          setPushInfo(result)
+        } catch (err) {
+          setPushInfo({ ok: false, message: String(err?.message ?? err) })
+        }
+      }, [])
+
+      const copyUserscript = React.useCallback(async () => {
+        try {
+          await navigator.clipboard.writeText(buildUserscript(pushPortInput))
+          setPushCopied(true)
+          setTimeout(() => setPushCopied(false), 1500)
+        } catch (err) {
+          setHitInfo('复制脚本失败：' + String(err?.message ?? err))
+        }
+      }, [pushPortInput])
+
+      const pushPanel = pushOpen
+        ? h(
+            'div',
+            {
+              style: {
+                position: 'fixed',
+                inset: 0,
+                background: 'rgba(0,0,0,0.55)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                zIndex: 10002,
+              },
+              onMouseDown: (event) => {
+                if (event.target === event.currentTarget) setPushOpen(false)
+              },
+            },
+            h(
+              'div',
+              {
+                style: {
+                  width: 'min(560px, calc(100% - 32px))',
+                  maxHeight: 'calc(100% - 48px)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  background: '#22262d',
+                  color: '#d2d7de',
+                  border: '1px solid rgba(128,128,128,0.35)',
+                  borderRadius: '8px',
+                  boxShadow: '0 18px 48px rgba(0,0,0,0.6)',
+                  overflow: 'hidden',
+                },
+              },
+              h(
+                'div',
+                {
+                  style: {
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px',
+                    padding: '10px 14px',
+                    borderBottom: '1px solid rgba(128,128,128,0.22)',
+                    flex: '0 0 auto',
+                  },
+                },
+                h('span', { style: { fontSize: '12px', fontWeight: 600 } }, '读取后台草稿'),
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    onClick: () => setPushOpen(false),
+                    style: { ...BTN, padding: '2px 8px', marginLeft: 'auto' },
+                  },
+                  '关闭',
+                ),
+              ),
+              h(
+                'div',
+                {
+                  style: {
+                    padding: '10px 14px',
+                    overflow: 'auto',
+                    fontSize: '11px',
+                    lineHeight: 1.7,
+                  },
+                },
+                h(
+                  'div',
+                  {
+                    style: {
+                      opacity: pushInfo?.exists ? 1 : 0.85,
+                      color: pushInfo?.exists ? '#4ade80' : 'inherit',
+                      fontWeight: pushInfo?.exists ? 600 : 400,
+                    },
+                  },
+                  pushInfo == null
+                    ? '读取状态中…'
+                    : pushInfo.exists
+                      ? `✓ 已收到推送：${pushInfo.chars} 字符 · ${new Date(pushInfo.at).toLocaleString()}`
+                      : '还没有收到推送',
+                ),
+                h(
+                  'div',
+                  { style: { marginTop: '8px', display: 'flex', alignItems: 'center', gap: '6px' } },
+                  h('span', { style: { opacity: 0.7 } }, '端口'),
+                  h('input', {
+                    type: 'number',
+                    value: pushPortInput,
+                    onChange: (e) => setPushPortInput(e.target.value),
+                    style: {
+                      width: '76px',
+                      background: '#12151a',
+                      color: '#d2d7de',
+                      border: '1px solid rgba(128,128,128,0.35)',
+                      borderRadius: '4px',
+                      padding: '2px 6px',
+                      fontSize: '11px',
+                    },
+                  }),
+                  h(
+                    'span',
+                    { style: { opacity: 0.65 } },
+                    `当前 DSH 端口 ${window.location.port || '未知'}，8899 不通时可改成它`,
+                  ),
+                ),
+                h(
+                  'div',
+                  { style: { marginTop: '4px', opacity: 0.7 } },
+                  '接收地址：',
+                  h('code', null, `http://127.0.0.1:${pushPortInput}${PUSH_POST_PATH}`),
+                ),
+                h(
+                  'div',
+                  { style: { marginTop: '10px' } },
+                  h(
+                    'div',
+                    {
+                      style: {
+                        display: 'flex',
+                        gap: '6px',
+                        alignItems: 'center',
+                        marginBottom: '6px',
+                      },
+                    },
+                    h('span', { style: { fontWeight: 600 } }, '油猴脚本'),
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        onClick: () => void copyUserscript(),
+                        style: { ...BTN, padding: '2px 8px' },
+                      },
+                      pushCopied ? '已复制' : '复制脚本',
+                    ),
+                    h(
+                      'span',
+                      { style: { opacity: 0.6 } },
+                      '装到 Tampermonkey 后，微信编辑器右下角会出现推送按钮',
+                    ),
+                  ),
+                  h('textarea', {
+                    readOnly: true,
+                    spellCheck: false,
+                    value: buildUserscript(pushPortInput),
+                    style: {
+                      width: '100%',
+                      height: '220px',
+                      boxSizing: 'border-box',
+                      resize: 'vertical',
+                      background: '#12151a',
+                      color: '#c8d0d8',
+                      border: '1px solid rgba(128,128,128,0.3)',
+                      borderRadius: '5px',
+                      padding: '8px',
+                      fontFamily: 'Consolas, Menlo, monospace',
+                      fontSize: '10px',
+                      lineHeight: 1.5,
+                    },
+                  }),
+                ),
+              ),
+              h(
+                'div',
+                {
+                  style: {
+                    display: 'flex',
+                    gap: '8px',
+                    padding: '10px 14px',
+                    borderTop: '1px solid rgba(128,128,128,0.22)',
+                    flex: '0 0 auto',
+                  },
+                },
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    onClick: () => void refreshPush(),
+                    style: { ...BTN, padding: '3px 12px' },
+                  },
+                  '刷新状态',
+                ),
+              ),
+            ),
+          )
+        : null
+
+      /**
+       * The popup shown when a push arrives.
+       *
+       * Overwrite is a two-step action: the first click arms it, the second
+       * confirms. That is deliberate — replacing the open document is the one
+       * destructive path here, even with the backup the host writes first.
+       */
+      const pushPrompt = pushNotice
+        ? h(
+            'div',
+            {
+              style: {
+                position: 'fixed',
+                inset: 0,
+                background: 'rgba(0,0,0,0.55)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                zIndex: 10003,
+              },
+            },
+            h(
+              'div',
+              {
+                style: {
+                  width: 'min(460px, calc(100% - 32px))',
+                  background: '#22262d',
+                  color: '#d2d7de',
+                  border: '1px solid rgba(128,128,128,0.35)',
+                  borderRadius: '8px',
+                  boxShadow: '0 18px 48px rgba(0,0,0,0.6)',
+                  overflow: 'hidden',
+                },
+              },
+              h(
+                'div',
+                {
+                  style: {
+                    padding: '12px 16px',
+                    borderBottom: '1px solid rgba(128,128,128,0.22)',
+                    fontSize: '12px',
+                    fontWeight: 600,
+                  },
+                },
+                '接收到微信编辑器推送',
+              ),
+              h(
+                'div',
+                { style: { padding: '12px 16px', fontSize: '11px', lineHeight: 1.8 } },
+                h('div', null, `内容：${pushNotice.chars} 字符`),
+                h(
+                  'div',
+                  { style: { opacity: 0.7 } },
+                  `时间：${new Date(pushNotice.at).toLocaleString()}`,
+                ),
+                pushConfirm
+                  ? h(
+                      'div',
+                      { style: { marginTop: '8px', color: '#e0b054' } },
+                      '⚠ 覆盖会用推送内容替换当前画布；当前内容会先备份成「备份-…html」。再点一次「确认覆盖」。',
+                    )
+                  : h(
+                      'div',
+                      { style: { marginTop: '8px', opacity: 0.7 } },
+                      '选择覆盖当前画布，还是另存为新文档。',
+                    ),
+              ),
+              h(
+                'div',
+                {
+                  style: {
+                    display: 'flex',
+                    gap: '8px',
+                    padding: '12px 16px',
+                    borderTop: '1px solid rgba(128,128,128,0.22)',
+                  },
+                },
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    onClick: () => {
+                      setPushNotice(null)
+                      setPushConfirm(false)
+                    },
+                    style: { ...BTN, padding: '3px 12px' },
+                  },
+                  '取消',
+                ),
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    disabled: pushBusy,
+                    onClick: () => void adoptPush('new'),
+                    style: { ...BTN, padding: '3px 12px' },
+                  },
+                  '新建文档',
+                ),
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    disabled: pushBusy,
+                    onClick: () => {
+                      if (!pushConfirm) {
+                        setPushConfirm(true)
+                        return
+                      }
+                      void adoptPush('overwrite')
+                    },
+                    style: {
+                      ...(pushConfirm
+                        ? { ...BTN, background: '#c04a3a', borderColor: '#c04a3a', color: '#fff' }
+                        : BTN),
+                      padding: '3px 14px',
+                      marginLeft: 'auto',
+                      fontWeight: 600,
+                    },
+                  },
+                  pushConfirm ? '确认覆盖' : '覆盖当前',
+                ),
+              ),
+            ),
+          )
+        : null
+
+      const importPanel = importOpen
+        ? h(
+            'div',
+            {
+              style: {
+                position: 'fixed',
+                inset: 0,
+                background: 'rgba(0,0,0,0.55)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                zIndex: 10002,
+              },
+              onMouseDown: (event) => {
+                if (event.target === event.currentTarget) setImportOpen(false)
+              },
+            },
+            h(
+              'div',
+              {
+                style: {
+                  width: 'min(520px, calc(100% - 32px))',
+                  maxHeight: 'calc(100% - 64px)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  background: '#22262d',
+                  color: '#d2d7de',
+                  border: '1px solid rgba(128,128,128,0.35)',
+                  borderRadius: '8px',
+                  boxShadow: '0 18px 48px rgba(0,0,0,0.6)',
+                },
+              },
+              h(
+                'div',
+                {
+                  style: {
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px',
+                    padding: '10px 14px',
+                    borderBottom: '1px solid rgba(128,128,128,0.22)',
+                    flex: '0 0 auto',
+                  },
+                },
+                h('span', { style: { fontSize: '12px', fontWeight: 600 } }, '导入已有 HTML'),
+                importPath
+                  ? h(
+                      'button',
+                      {
+                        type: 'button',
+                        title: '返回上一级',
+                        onClick: () => void loadImportDir(importParent),
+                        style: { ...BTN, padding: '2px 8px' },
+                      },
+                      '↑ 上级',
+                    )
+                  : null,
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    title: '从盘符开始',
+                    onClick: () => void loadImportDir(''),
+                    style: { ...BTN, padding: '2px 8px' },
+                  },
+                  '盘符',
+                ),
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    onClick: () => setImportOpen(false),
+                    style: { ...BTN, marginLeft: 'auto', padding: '2px 10px' },
+                  },
+                  '关闭',
+                ),
+              ),
+              h(
+                'div',
+                {
+                  style: {
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    padding: '6px 12px',
+                    borderBottom: '1px solid rgba(128,128,128,0.12)',
+                    flex: '0 0 auto',
+                  },
+                },
+                h('input', {
+                  type: 'text',
+                  value: importTyped,
+                  placeholder: '输入目录路径后回车，例如 D:\\某处\\推文',
+                  spellCheck: false,
+                  onChange: (event) => setImportTyped(event.target.value),
+                  onKeyDown: (event) => {
+                    if (event.key !== 'Enter') return
+                    event.preventDefault()
+                    const next = importTyped.trim()
+                    if (next !== '') void loadImportDir(next)
+                  },
+                  style: {
+                    flex: '1 1 auto',
+                    minWidth: 0,
+                    padding: '4px 8px',
+                    borderRadius: '5px',
+                    border: '1px solid rgba(128,128,128,0.35)',
+                    background: 'rgba(0,0,0,0.25)',
+                    color: 'inherit',
+                    fontSize: '11px',
+                    outline: 'none',
+                  },
+                }),
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    onClick: () => {
+                      const next = importTyped.trim()
+                      if (next !== '') void loadImportDir(next)
+                    },
+                    style: { ...BTN, padding: '3px 10px' },
+                  },
+                  '前往',
+                ),
+              ),
+              h(
+                'div',
+                { style: { overflow: 'auto', padding: '6px', flex: '1 1 auto', minHeight: 0 } },
+                importError
+                  ? h(
+                      'div',
+                      { style: { padding: '14px', fontSize: '11px', color: '#e08a5a' } },
+                      importError,
+                    )
+                  : h(
+                      React.Fragment,
+                      null,
+                      importPath !== ''
+                        ? h(
+                            'div',
+                            {
+                              title: importPath,
+                              style: {
+                                padding: '2px 10px 6px',
+                                fontSize: '10px',
+                                opacity: 0.5,
+                                whiteSpace: 'nowrap',
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                              },
+                            },
+                            importPath,
+                          )
+                        : null,
+                      ...importDirs.map((folder) =>
+                        h(
+                          'button',
+                          {
+                            key: 'dir-' + folder.path,
+                            type: 'button',
+                            onClick: () => void loadImportDir(folder.path),
+                            style: {
+                              display: 'block',
+                              width: '100%',
+                              textAlign: 'left',
+                              padding: '7px 10px',
+                              marginBottom: '2px',
+                              borderRadius: '5px',
+                              border: 'none',
+                              background: 'transparent',
+                              color: 'inherit',
+                              cursor: 'pointer',
+                              fontSize: '11px',
+                            },
+                            onMouseEnter: (e) => {
+                              e.currentTarget.style.background = 'rgba(36,123,191,0.22)'
+                            },
+                            onMouseLeave: (e) => {
+                              e.currentTarget.style.background = 'transparent'
+                            },
+                          },
+                          '📁 ' + folder.name,
+                        ),
+                      ),
+                      importDirs.length === 0 && importList.length === 0
+                        ? h(
+                            'div',
+                            { style: { padding: '14px', fontSize: '11px', opacity: 0.6 } },
+                            importPath === '' ? '没有可用盘符' : '没有子文件夹或 .html 文件',
+                          )
+                        : null,
+                      ...importList.map((file) =>
+                        h(
+                          'button',
+                          {
+                            key: file.path,
+                            type: 'button',
+                            onClick: () => void confirmImport(file),
+                            style: {
+                              display: 'block',
+                              width: '100%',
+                              textAlign: 'left',
+                              padding: '7px 10px',
+                              marginBottom: '2px',
+                              borderRadius: '5px',
+                              border: 'none',
+                              background: 'transparent',
+                              color: 'inherit',
+                              cursor: 'pointer',
+                              fontSize: '11px',
+                            },
+                            onMouseEnter: (e) => {
+                              e.currentTarget.style.background = 'rgba(36,123,191,0.22)'
+                            },
+                            onMouseLeave: (e) => {
+                              e.currentTarget.style.background = 'transparent'
+                            },
+                          },
+                          h('div', { style: { marginBottom: '1px' } }, file.name),
+                          h(
+                            'div',
+                            { style: { fontSize: '10px', opacity: 0.5 } },
+                            `${Math.round(file.size / 1024)} KB`,
+                          ),
+                        ),
+                      ),
+                    ),
+              ),
+            ),
+          )
+        : null
+
+
+      /**
+       * Copies the article as rich text from the editor itself.
+       *
+       * Four attempts shaped this:
+       *  - raw source: styles survive but the platform's defaults (`box-sizing`,
+       *    cell padding/outline, the zeroed reset) are missing, so the layout
+       *    arrives scrambled;
+       *  - rendered DOM: perfect visuals, but the browser inlines every computed
+       *    property — transitions, `-webkit-*` — and WeChat's preview discards
+       *    that noise wholesale;
+       *  - everything computed: measurung the rendered tree turns `width:100%`
+       *    into a fixed pixel width, freezing the article into a narrow strip;
+       *  - raw source + guessed defaults: width is right but the guess misses
+       *    `box-sizing` and other platform rules, so it is still scrambled.
+       * The working shape: render with the platform CSS and inline its computed
+       * values, but never the dimensions or line-height — those stay as the
+       * source declared them (`100%`, relative line-heights), while spacing,
+       * borders, colours and fonts come out exactly as the platform renders them.
+       */
+      const copyEditorRich = React.useCallback(async () => {
+        // Carried over from the computed style. Three groups are deliberately
+        // absent:
+        //  - dimensions and line-height, which must keep the source's relative
+        //    form (`100%`, unitless line-heights);
+        //  - horizontal margins, because `auto` is resolved against this
+        //    canvas's width and would freeze a centred block off-centre in
+        //    WeChat's wider editor. Keeping the source's `auto` lets WeChat
+        //    centre it against its own container.
+        const INLINE_PROPS = [
+          'display',
+          'box-sizing',
+          'margin-top',
+          'margin-bottom',
+          'padding-top',
+          'padding-right',
+          'padding-bottom',
+          'padding-left',
+          'border-top-width',
+          'border-right-width',
+          'border-bottom-width',
+          'border-left-width',
+          'border-top-style',
+          'border-right-style',
+          'border-bottom-style',
+          'border-left-style',
+          'border-top-color',
+          'border-right-color',
+          'border-bottom-color',
+          'border-left-color',
+          'border-radius',
+          'background-color',
+          'background-image',
+          'background-position',
+          'background-size',
+          'background-repeat',
+          'float',
+          'clear',
+          'font-size',
+          'font-family',
+          'font-weight',
+          'font-style',
+          'color',
+          'letter-spacing',
+          'text-align',
+          'text-decoration',
+          'text-indent',
+          'white-space',
+          'word-break',
+          'overflow-wrap',
+          'vertical-align',
+          'table-layout',
+          'border-collapse',
+          'list-style-type',
+          'opacity',
+        ]
+
+        const canvasId = 'dsh-copy-canvas'
+        const style = document.createElement('style')
+        style.setAttribute('data-dsh-copy', '')
+        // Rewrite both selectors so the temporary rules never touch the editor.
+        style.textContent = SCOPED_WECHAT_CSS.split('#studio-canvas')
+          .join('#' + canvasId)
+          .split('.msg-content')
+          .join('#' + canvasId)
+        const host = document.createElement('div')
+        host.id = canvasId
+        host.setAttribute('aria-hidden', 'true')
+        // In the viewport but transparent: laid out so computed styles resolve,
+        // invisible to the user, and removed in the same task.
+        host.style.cssText =
+          'position:fixed;left:0;top:0;width:375px;padding:20px 13px;' +
+          'box-sizing:border-box;background:#fff;opacity:0;pointer-events:none;z-index:-1;'
+        host.innerHTML = doc
+        document.head.appendChild(style)
+        document.body.appendChild(host)
+        try {
+          const clone = host.cloneNode(true)
+          const srcEls = [host, ...host.querySelectorAll('*')]
+          const dstEls = [clone, ...clone.querySelectorAll('*')]
+          for (let i = 0; i < srcEls.length; i += 1) {
+            const cs = window.getComputedStyle(srcEls[i])
+            const decls = []
+            for (const prop of INLINE_PROPS) {
+              const value = cs.getPropertyValue(prop)
+              if (value) decls.push(prop + ':' + value)
+            }
+            // Keep the source's own declarations as the base: anything not
+            // listed above (width, height, line-height, …) survives untouched.
+            const own = (dstEls[i].getAttribute('style') || '').replace(/[;\s]+$/, '')
+            dstEls[i].setAttribute('style', own ? own + ';' + decls.join(';') : decls.join(';'))
+          }
+          const html = clone.innerHTML
+          const item = new ClipboardItem({
+            'text/html': new Blob([html], { type: 'text/html' }),
+            'text/plain': new Blob([host.textContent || ''], { type: 'text/plain' }),
+          })
+          await navigator.clipboard.write([item])
+          setEditorCopied(true)
+          setTimeout(() => setEditorCopied(false), 1500)
+          setHitInfo('已复制富文本，粘到公众号编辑器即可')
+        } catch (err) {
+          setHitInfo('复制富文本失败：' + String(err?.message ?? err))
+        } finally {
+          host.remove()
+          style.remove()
+        }
+      }, [doc])
+
       if (phase === 'list') {
         const fmtTime = (ms) => {
           const d = new Date(ms)
@@ -3925,9 +5039,7 @@ window.__ModuleLoader__.load({
         }
         const fmtSize = (bytes) => `${Math.max(1, Math.round(bytes / 1024))} KB`
 
-        // The three file actions, in words. Icons were tried first but no
-        // glyph set read clearly at this size, and the labels say exactly what
-        // happens without a tooltip.
+
         const actionGroup = (file) =>
           h(
             'div',
@@ -3944,48 +5056,28 @@ window.__ModuleLoader__.load({
             },
             ...[
               [
-                '重命名',
-                '重命名为…',
-                () => {
-                  const current = file.name.replace(/\.html$/i, '')
-                  setPromptState({
-                    title: '重命名',
-                    value: current,
-                    onSubmit: async (next) => {
-                      setPromptState(null)
-                      if (!next.trim() || next.trim() === current) return
-                      const result = await runAction({ do: 'rename', name: file.name, to: next.trim() })
-                      if (result) setHitInfo(`已重命名为「${result.name}」`)
-                    },
-                  })
-                },
-                false,
-              ],
-              [
-                '复制一份',
-                '复制一份',
-                async () => {
-                  const result = await runAction({ do: 'duplicate', name: file.name })
-                  if (result) setHitInfo(`已复制为「${result.name}」`)
-                },
-                false,
-              ],
-              [
-                '打开路径',
+                '打开所在路径',
                 '在资源管理器中打开',
-                () => {
-                  void runAction({ do: 'reveal', name: file.name })
+                async () => {
+                  // External entries carry an absolute path; passing only the
+                  // basename would resolve inside the article folder and miss.
+                  const result = await runAction({ do: 'reveal', name: file.path || file.name })
+                  // Surface what actually ran, so "nothing happened" is diagnosable
+                  // instead of silent.
+                  if (result?.ok) {
+                    setHitInfo('已在资源管理器打开：' + (result.target ?? ''))
+                  }
                 },
                 false,
               ],
               [
-                '移到回收站',
-                '移到回收站',
+                '从列表中移除',
+                '只从列表移除，文件本身保留在磁盘上',
                 async () => {
-                  const confirmed = window.confirm?.(`把「${file.name}」移到回收站？`)
+                  const confirmed = window.confirm?.(`从列表移除「${file.name}」？\n\n文件本身不会被删除。`)
                   if (!confirmed) return
-                  const result = await runAction({ do: 'delete', name: file.name })
-                  if (result) setHitInfo(`已移到回收站：${file.name}`)
+                  const result = await runAction({ do: 'delete', name: file.path || file.name })
+                  if (result) setHitInfo(`已从列表移除：${file.name}`)
                 },
                 true,
               ],
@@ -4029,6 +5121,10 @@ window.__ModuleLoader__.load({
           )
 
         return h(
+          React.Fragment,
+          null,
+          importPanel,
+          h(
           'div',
           { style: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 } },
           promptDialog,
@@ -4133,45 +5229,80 @@ window.__ModuleLoader__.load({
                 ),
                 // The create tile sits in the list flow, matching the row width.
                 h(
-                  'button',
-                  {
-                    type: 'button',
-                    onClick: () => {
-                      setPromptState({
-                        title: '新建推文',
-                        value: '未命名',
-                        onSubmit: async (title) => {
-                          setPromptState(null)
-                          const result = await runAction({ do: 'new', title })
-                          if (result) setHitInfo(`已新建「${result.name}」`)
-                        },
-                      })
+                  'div',
+                  { style: { display: 'flex', gap: '6px', marginBottom: '4px' } },
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      onClick: () => {
+                        setPromptState({
+                          title: '新建推文',
+                          value: '未命名',
+                          onSubmit: async (title) => {
+                            setPromptState(null)
+                            const result = await runAction({ do: 'new', title })
+                            if (result) setHitInfo(`已新建「${result.name}」`)
+                          },
+                        })
+                      },
+                      style: {
+                        flex: '1 1 0',
+                        padding: '14px 10px',
+                        borderRadius: '6px',
+                        border: '1px dashed rgba(128,128,128,0.5)',
+                        background: 'transparent',
+                        color: 'inherit',
+                        cursor: 'pointer',
+                        fontSize: '12px',
+                        opacity: 0.7,
+                        whiteSpace: 'nowrap',
+                      },
+                      onMouseEnter: (e) => {
+                        e.currentTarget.style.opacity = '1'
+                        e.currentTarget.style.borderColor = '#247bbf'
+                        e.currentTarget.style.color = '#247bbf'
+                      },
+                      onMouseLeave: (e) => {
+                        e.currentTarget.style.opacity = '0.7'
+                        e.currentTarget.style.borderColor = 'rgba(128,128,128,0.5)'
+                        e.currentTarget.style.color = 'inherit'
+                      },
                     },
-                    style: {
-                      display: 'block',
-                      width: '100%',
-                      padding: '14px 10px',
-                      marginBottom: '4px',
-                      borderRadius: '6px',
-                      border: '1px dashed rgba(128,128,128,0.5)',
-                      background: 'transparent',
-                      color: 'inherit',
-                      cursor: 'pointer',
-                      fontSize: '12px',
-                      opacity: 0.7,
+                    '+ 新建一个推文',
+                  ),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      onClick: () => {
+                        void openImport()
+                      },
+                      style: {
+                        flex: '1 1 0',
+                        padding: '14px 10px',
+                        borderRadius: '6px',
+                        border: '1px dashed rgba(128,128,128,0.5)',
+                        background: 'transparent',
+                        color: 'inherit',
+                        cursor: 'pointer',
+                        fontSize: '12px',
+                        opacity: 0.7,
+                        whiteSpace: 'nowrap',
+                      },
+                      onMouseEnter: (e) => {
+                        e.currentTarget.style.opacity = '1'
+                        e.currentTarget.style.borderColor = '#247bbf'
+                        e.currentTarget.style.color = '#247bbf'
+                      },
+                      onMouseLeave: (e) => {
+                        e.currentTarget.style.opacity = '0.7'
+                        e.currentTarget.style.borderColor = 'rgba(128,128,128,0.5)'
+                        e.currentTarget.style.color = 'inherit'
+                      },
                     },
-                    onMouseEnter: (e) => {
-                      e.currentTarget.style.opacity = '1'
-                      e.currentTarget.style.borderColor = '#247bbf'
-                      e.currentTarget.style.color = '#247bbf'
-                    },
-                    onMouseLeave: (e) => {
-                      e.currentTarget.style.opacity = '0.7'
-                      e.currentTarget.style.borderColor = 'rgba(128,128,128,0.5)'
-                      e.currentTarget.style.color = 'inherit'
-                    },
-                  },
-                  '+ 新建一个推文',
+                    '+ 导入',
+                  ),
                 ),
               ),
           // The list page needs its own status line: it returns before the
@@ -4195,6 +5326,7 @@ window.__ModuleLoader__.load({
                 hitInfo,
               )
             : null,
+          ),
         )
       }
 
@@ -4259,7 +5391,7 @@ window.__ModuleLoader__.load({
                   colorScheme: 'dark',
                 }
               })(),
-              className: 'dsh-html-studio-menu',
+              className: 'dsh-wechat-typeset-menu',
               ref: menuRef,
               onMouseDown: (e) => e.stopPropagation(),
               onWheel: (e) => e.stopPropagation(),
@@ -4562,6 +5694,95 @@ window.__ModuleLoader__.load({
             copiedCode ? '已复制' : '复制全部',
           ),
           h(
+            'button',
+            {
+              type: 'button',
+              style: { ...BTN, padding: '2px 8px' },
+              title: '把剪贴板里的 HTML 读进来，替换当前文档',
+              onClick: async () => {
+                try {
+                  // `readText` needs focus and a permission prompt in some
+                  // browsers, so a failure here is reported rather than
+                  // swallowed — otherwise the button looks dead.
+                  const text = await navigator.clipboard.readText()
+                  if (!text || !text.trim()) {
+                    setHitInfo('剪贴板是空的')
+                    return
+                  }
+                  if (!/<[a-z][\s\S]*>/i.test(text)) {
+                    setHitInfo('剪贴板里没有 HTML 标签，可能复制的是纯文本')
+                    return
+                  }
+                  commit(text)
+                  setCodeDraft(null)
+                  setHitInfo(`已从剪贴板导入 ${(text.length / 1024).toFixed(1)} KB`)
+                } catch (err) {
+                  setHitInfo('读取剪贴板失败：' + String(err?.message ?? err))
+                }
+              },
+            },
+            '粘贴 HTML',
+          ),
+          // The code panel edits a draft, so it needs an explicit way back from
+          // that draft: apply it to the document (which also makes it undoable),
+          // or throw it away. Both stay visible so their whereabouts is stable;
+          // with no pending change they are simply greyed out.
+          h(
+            'span',
+            {
+              style: {
+                display: 'flex',
+                alignItems: 'center',
+                gap: '4px',
+                marginLeft: '4px',
+                paddingLeft: '6px',
+                borderLeft: '1px solid rgba(128,128,128,0.3)',
+              },
+            },
+            h(
+              'button',
+              {
+                type: 'button',
+                disabled: !codeDirty,
+                title: '丢弃代码栏里的修改，还原为当前文档',
+                onClick: () => {
+                  setCodeDraft(null)
+                  setHitInfo('已还原代码')
+                },
+                style: {
+                  ...BTN,
+                  padding: '2px 8px',
+                  opacity: codeDirty ? 1 : 0.45,
+                  cursor: codeDirty ? 'pointer' : 'default',
+                },
+              },
+              '还原',
+            ),
+            h(
+              'button',
+              {
+                type: 'button',
+                disabled: !codeDirty,
+                title: '把代码栏里的修改应用到文档（可用撤销回退）',
+                onClick: () => {
+                  commit(codeText)
+                  setCodeDraft(null)
+                  setHitInfo('代码已应用到文档，可用撤销回退')
+                },
+                style: {
+                  ...BTN,
+                  padding: '2px 8px',
+                  background: codeDirty ? '#247bbf' : 'transparent',
+                  borderColor: codeDirty ? '#247bbf' : 'rgba(128,128,128,0.35)',
+                  color: codeDirty ? '#fff' : 'inherit',
+                  opacity: codeDirty ? 1 : 0.45,
+                  cursor: codeDirty ? 'pointer' : 'default',
+                },
+              },
+              '应用修改',
+            ),
+          ),
+          h(
             'span',
             { style: { opacity: 0.55, fontSize: '10px' } },
             `${Math.round(doc.length / 1024)} KB · ${doc.length} 字符`,
@@ -4575,8 +5796,26 @@ window.__ModuleLoader__.load({
           { style: { position: 'relative', flex: '1 1 auto', minHeight: 0, overflow: 'hidden' } },
           h('textarea', {
             ref: codeBoxRef,
+            className: 'dsh-wechat-typeset-codeBox',
             value: codeText,
             spellCheck: false,
+            // A paste is treated as a whole-document import: the clipboard in
+            // the 135 editor only yields markup through copy, and pasting it
+            // into a text mirror that never writes back would look like the
+            // editor swallowed it. Typing still edits the draft as before.
+            onPaste: (e) => {
+              const pasted = e.clipboardData?.getData('text/plain') ?? ''
+              // Anything with a tag in it is treated as a whole document. The
+              // 135 editor can only hand its markup over through copy, so a
+              // paste that lands in the draft without touching `doc` looks like
+              // the editor swallowed it; pasting a fragment into existing code
+              // still falls through to the ordinary draft behaviour.
+              if (!/<[a-z][\s\S]*>/i.test(pasted)) return
+              e.preventDefault()
+              commit(pasted)
+              setCodeDraft(null)
+              setHitInfo(`已从剪贴板导入 ${(pasted.length / 1024).toFixed(1)} KB`)
+            },
             onChange: (e) => {
               setCodeDraft(e.target.value)
               syncCodeScroll()
@@ -4602,6 +5841,10 @@ window.__ModuleLoader__.load({
               color: 'transparent',
               caretColor: '#7fd1ff',
               overflow: 'auto',
+              // Match the colour layer exactly: a scrollbar would narrow this
+              // box and shift every wrap point away from the layer.
+              scrollbarWidth: 'none',
+              msOverflowStyle: 'none',
             },
           }),
 
@@ -4612,7 +5855,7 @@ window.__ModuleLoader__.load({
             'div',
             {
               ref: codeLayerRef,
-              className: 'dsh-html-studio-codeLayer',
+              className: 'dsh-wechat-typeset-codeLayer',
               'aria-hidden': 'true',
               style: {
                 position: 'absolute',
@@ -4739,7 +5982,7 @@ window.__ModuleLoader__.load({
         ? h(
             'div',
             {
-              className: 'dsh-html-studio-sel',
+              className: 'dsh-wechat-typeset-sel',
               style: {
                 left: `${selRect.left}px`,
                 top: `${selRect.top}px`,
@@ -4781,11 +6024,31 @@ window.__ModuleLoader__.load({
         // replaced on every render and would wipe it out.
         h(
           'div',
-          { ref: stageRef, style: { maxWidth: '560px', margin: '0 auto', position: 'relative' } },
+          {
+            ref: stageRef,
+            style: {
+              maxWidth: canvasWidth + 'px',
+              margin: '0 auto',
+              position: 'relative',
+            },
+          },
           selectionOverlay,
           dragHandle,
           dropIndicator,
-          h('div', { ref: surfaceRef }),
+          // The live editor surface. It is wrapped in a scoped container so the
+          // WeChat article CSS can be applied without leaking a blanket `*`
+          // reset onto the rest of the panel (the preview pane uses an isolated
+          // iframe for the same reason; the editor cannot, because it must stay
+          // in the live document). SCOPED_WECHAT_CSS targets #studio-canvas,
+          // and the msg-content class makes the ven doc rules apply verbatim.
+          // All editor chrome (overlay, drag handle, drop indicator) lives above
+          // this wrapper, so it is unaffected by the content styles.
+          h(
+            'div',
+            { id: 'studio-canvas', className: 'msg-content' },
+            h('style', null, SCOPED_WECHAT_CSS),
+            h('div', { ref: surfaceRef }),
+          ),
         ),
       )
 
@@ -4938,23 +6201,44 @@ window.__ModuleLoader__.load({
       )
 
       return h(
-        'div',
-        {
-          style: {
-            display: 'flex',
-            flexDirection: 'column',
-            height: '100%',
-            minHeight: 0,
-            position: 'relative',
+        React.Fragment,
+        null,
+        importPanel,
+        pushPanel,
+        pushPrompt,
+        h(
+          'div',
+          {
+            style: {
+              display: 'flex',
+              flexDirection: 'column',
+              height: '100%',
+              minHeight: 0,
+              position: 'relative',
+            },
           },
-        },
-        contextMenu,
-        promptDialog,
-        toolbar,
-        statusBar,
-        mainArea,
+          contextMenu,
+          promptDialog,
+          toolbar,
+          statusBar,
+          mainArea,
+        ),
       )
     }
+
+    /** The left-sidebar entry icon: the package's own mark, in theme colour. */
+    const StudioSidebarIcon = ({ size = 18 }) =>
+      h(
+        'svg',
+        { viewBox: '0 0 64 64', width: size, height: size, xmlns: 'http://www.w3.org/2000/svg' },
+        h('rect', { x: 7, y: 7, width: 50, height: 50, rx: 10, fill: 'none', stroke: 'currentColor', strokeWidth: 2.6 }),
+        h('path', { d: 'M18.4 16.2 L14.9 19.5 L18.4 22.8', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+        h('line', { x1: 26.1, y1: 15, x2: 23.7, y2: 24, stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round' }),
+        h('path', { d: 'M30.4 16.2 L33.9 19.5 L30.4 22.8', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+        h('rect', { x: 14, y: 30.5, width: 36, height: 4.2, rx: 2.1, fill: 'currentColor', opacity: 0.9 }),
+        h('rect', { x: 14, y: 38, width: 36, height: 4.2, rx: 2.1, fill: 'currentColor', opacity: 0.65 }),
+        h('rect', { x: 14, y: 45.5, width: 24, height: 4.2, rx: 2.1, fill: 'currentColor', opacity: 0.4 }),
+      )
 
     function apply(ctx) {
       ctx.effect(() =>
@@ -4963,8 +6247,8 @@ window.__ModuleLoader__.load({
           kind: EDITOR_KIND,
           patterns: ['**/*.canvas', '**/*.article', '**/*.html'],
           priority: 'extension',
-          title: () => 'HTML 编辑器',
-          guide: [{ order: 20, title: () => 'HTML 编辑器', description: () => '可视化排版 HTML 富文本，一键复制到微信等平台' }],
+          title: () => '公众号排版',
+          guide: [{ order: 20, title: () => '公众号排版', description: () => '可视化排版公众号文章，一键复制到微信编辑器' }],
         }),
       )
       ctx.effect(() =>
@@ -4977,10 +6261,37 @@ window.__ModuleLoader__.load({
           ctx.slots.register({ name: 'sidebar.right.pane.tab.title', key: PLUGIN_ID }, () => h(StudioErrorBoundary, null, h(StudioTitle))),
         ),
       )
+      // Left-sidebar entry: clicking it opens the editor in the main area, the
+      // same shape Easy Paint uses. The right pane was tried first
+      // (`selectPanel(null)` + `sidebarRight.openTab` + `openRightbar`), but it
+      // only exists while the conversation is shown and an empty pane closes
+      // itself again, so the entry kept flashing without opening anything. The
+      // main-area panel is unconditional.
+      ctx.effect(() =>
+        ctx.slots.inject('sidebar.panellist', () =>
+          ctx.slots.register(
+            {
+              name: 'sidebar.panellist',
+              id: EDITOR_KIND,
+              order: 30,
+              label: () => '公众号排版',
+            },
+            StudioSidebarIcon,
+          ),
+        ),
+      )
+      ctx.effect(() =>
+        ctx.slots.inject('main', () =>
+          ctx.slots.register(
+            { name: 'main', key: EDITOR_KIND },
+            () => h(StudioErrorBoundary, null, h(StudioBody)),
+          ),
+        ),
+      )
     }
 
     return {
-      name: 'dsh-html-studio',
+      name: 'dsh-wechat-typeset',
       inject: ['slots', 'sidebarRightTabs', 'sidebarRight'],
       apply,
     }

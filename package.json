@@ -1,9 +1,9 @@
 {
-  "name": "@local/dsh-html-studio",
-  "version": "1.0.0",
+  "name": "@local/dsh-wechat-typeset",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
-  "description": "可视化排版 HTML 富文本，一键复制到微信等平台",
+  "description": "公众号排版工具：可视化编辑公众号文章，一键复制到微信编辑器",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
@@ -17,8 +17,7 @@
     "docs",
     "README.md",
     "CHANGELOG.md",
-    "LICENSE",
-    "assets/*"
+    "LICENSE"
   ],
   "dsh": {
     "bundle": {
@@ -45,13 +44,16 @@
     "typesetting"
   ],
   "license": "MIT",
-  "homepage": "https://github.com/Hits-pano/dsh-html-studio#readme",
+  "homepage": "https://github.com/Hits-pano/dsh-wechat-typeset#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Hits-pano/dsh-html-studio.git"
+    "url": "git+https://github.com/Hits-pano/dsh-wechat-typeset.git"
   },
   "bugs": {
-    "url": "https://github.com/Hits-pano/dsh-html-studio/issues"
+    "url": "https://github.com/Hits-pano/dsh-wechat-typeset/issues"
   },
-  "author": "Hits_pano"
+  "author": "Hits_pano",
+  "peerDependencies": {
+    "@deepseek-ai/dsh-tools": ">=0.1.0-rc.1 <0.1.0 || >=0.1.5-rc.1 <0.2.0-0 || >=0.2.0-rc.1 <0.3.0-0"
+  }
 }

@@ -18,3 +18,9 @@ Thumbs.db
 
 # 临时文件
 _*
+
+# 本地备份，不发布
+.备份/
+client-*前.js
+index-*前.js
+*.bak-*
