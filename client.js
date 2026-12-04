@@ -1006,6 +1006,9 @@ window.__ModuleLoader__.load({
           setFuture([])
           setDoc(nextDoc)
           setStatus('')
+          // The document just changed; the selection box has to follow its new
+          // size even before the next render measures it.
+          setStyleVersion((v) => v + 1)
         },
         [doc],
       )
@@ -1117,7 +1120,10 @@ window.__ModuleLoader__.load({
           setDoc(result.html)
           setSavedDoc(result.html)
           setOpenedFile(name)
-          setTitleText(name.toLowerCase().endsWith('.html') ? name.slice(0, -5) : name)
+          // `name` may be an absolute path for a file imported from elsewhere;
+          // the title should stay the file's own name either way.
+          const shown = name.split(/[\\/]/).pop() || name
+          setTitleText(shown.toLowerCase().endsWith('.html') ? shown.slice(0, -5) : shown)
           setHistory([])
           setFuture([])
           setSelectedPath('')
@@ -2147,6 +2153,13 @@ window.__ModuleLoader__.load({
             setFuture([])
             setStatus('')
             setStyleDirty(true)
+          } else {
+            // Live typing/dragging skips history on purpose, but the document is
+            // already changed — without this the save button stayed grey and a
+            // refresh discarded the edit, because nothing marked it unsaved.
+            setStyleDirty(true)
+            // The element's size may have changed; re-measure the selection box.
+            setStyleVersion((v) => v + 1)
           }
           // On a live drag nothing else happens: no state update, no doc
           // snapshot, no re-render. A 39 KB document rebuilt per mouse move is
@@ -2380,6 +2393,12 @@ window.__ModuleLoader__.load({
             // therefore only paints; the field owns its own text and the state
             // is refreshed on blur or Enter.
             commit(snapshot())
+          } else {
+            // Typing in the field: mark the document unsaved so the save-button
+            // state and the refresh guard follow along.
+            setStyleDirty(true)
+            // Text length changes the element's box; keep the selection on it.
+            setStyleVersion((v) => v + 1)
           }
         },
         [selectedPath, commit, snapshot],
@@ -3353,6 +3372,11 @@ window.__ModuleLoader__.load({
           if (record) {
             setSelectedStyle(box)
             commit(snapshot())
+          } else {
+            // Live edit: no commit yet, but the document already changed.
+            setStyleDirty(true)
+            // Re-measure: border/background edits can change the element's box.
+            setStyleVersion((v) => v + 1)
           }
         }
 
@@ -3487,6 +3511,11 @@ window.__ModuleLoader__.load({
           if (record) {
             setSelectedStyle(box)
             commit(snapshot())
+          } else {
+            // Live edit: no commit yet, but the document already changed.
+            setStyleDirty(true)
+            // Re-measure: border/background edits can change the element's box.
+            setStyleVersion((v) => v + 1)
           }
         }
 
@@ -5144,25 +5173,6 @@ window.__ModuleLoader__.load({
             h('span', { style: { fontWeight: 600 } }, '我的推文'),
             h('span', { style: { opacity: 0.5, fontSize: '11px' } }, `${files.length} 个文件`),
           ),
-          folder
-            ? h(
-                'div',
-                {
-                  style: {
-                    padding: '4px 12px',
-                    fontSize: '10px',
-                    opacity: 0.5,
-                    borderBottom: '1px solid rgba(128,128,128,0.12)',
-                    whiteSpace: 'nowrap',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    flex: '0 0 auto',
-                  },
-                  title: folder,
-                },
-                folder,
-              )
-            : null,
           filesError
             ? h(
                 'div',
@@ -5200,7 +5210,7 @@ window.__ModuleLoader__.load({
                       'button',
                       {
                         type: 'button',
-                        onClick: () => void openFile(file.name),
+                        onClick: () => void openFile(file.external ? file.path || file.name : file.name),
                         style: {
                           flex: '1 1 auto',
                           minWidth: 0,
@@ -5215,13 +5225,54 @@ window.__ModuleLoader__.load({
                       },
                       h(
                         'div',
-                        { style: { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } },
+                        {
+                          style: { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' },
+                          title: file.external ? file.path || file.name : file.name,
+                        },
                         file.name,
+                        // Files imported from another folder keep their own
+                        // absolute path; without a marker the list reads as if
+                        // every row lived in the default directory above.
+                        file.external
+                          ? h(
+                              'span',
+                              {
+                                style: {
+                                  marginLeft: '6px',
+                                  padding: '1px 4px',
+                                  borderRadius: '3px',
+                                  fontSize: '9px',
+                                  background: 'rgba(224,176,84,0.2)',
+                                  color: '#e0b054',
+                                  verticalAlign: 'middle',
+                                },
+                              },
+                              '外部',
+                            )
+                          : null,
                       ),
                       h(
                         'div',
                         { style: { opacity: 0.5, fontSize: '10px', marginTop: '2px' } },
                         `${fmtTime(file.mtime)} · ${fmtSize(file.bytes)}`,
+                      ),
+                      // The row's own path: files imported from elsewhere keep
+                      // their absolute one, so the list no longer needs a shared
+                      // directory line above it.
+                      h(
+                        'div',
+                        {
+                          style: {
+                            opacity: 0.4,
+                            fontSize: '9px',
+                            marginTop: '1px',
+                            whiteSpace: 'nowrap',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                          },
+                          title: file.external ? file.path || file.name : folder ? folder + '\\' + file.name : file.name,
+                        },
+                        file.external ? file.path || file.name : folder ? folder + '\\' + file.name : file.name,
                       ),
                     ),
                     actionGroup(file),
